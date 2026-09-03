@@ -13,9 +13,10 @@ from rich.segment import Segment
 
 from beartype.peps import resolve_pep563 as beartype_resolve_pep563
 
-from ._bear import is_bearable
+from ._bear import is_bearable, is_bearable_with_orig
 from ._type import (
     _cacheable_generalisation,
+    _has_generic_hint,
     _is_cacheable,
     _is_faithful,
     _literals,
@@ -57,6 +58,7 @@ class Signature(Comparable):
         cacheable_generalisation (:class:`Signature`): Cacheable signature that
             matches at least the values that this signature matches. This signature
             itself if it is cacheable.
+        has_generic (bool): Whether the types contain a parametrised user generic.
     """
 
     _default_varargs: ClassVar = Missing
@@ -70,6 +72,8 @@ class Signature(Comparable):
         "is_cacheable",
         "literals",
         "cacheable_generalisation",
+        "has_generic",
+        "_check",
         "_matchers",
     )
 
@@ -97,8 +101,16 @@ class Signature(Comparable):
         # A faithful signature is cacheable, so only look at the types again if not.
         self.is_cacheable = self.is_faithful or all(_is_cacheable(t) for t in resolved)
         self.literals: frozenset[object] = frozenset().union(*map(_literals, resolved))
-        # Bound matchers, by arity; see `_matcher`. `None` until one is asked for, since
-        # only the might-match cache of an uncacheable function uses them.
+        # A faithful signature contains no user generic.
+        self.has_generic = not self.is_faithful and any(
+            _has_generic_hint(t) for t in resolved
+        )
+        # Only a user generic needs `is_bearable_with_orig`.
+        self._check: Callable[[object, TypeHint], bool] = (
+            is_bearable_with_orig if self.has_generic else is_bearable
+        )
+        # Bound matchers, by arity; see `_matcher`. `None` until one is asked for,
+        # since only the might-match cache of an uncacheable function uses them.
         self._matchers: dict[int, Callable[[tuple[object, ...]], bool]] | None = None
         self.cacheable_generalisation: Signature
         if self.is_cacheable:
@@ -311,7 +323,8 @@ class Signature(Comparable):
             return False
         else:
             types = self.expand_varargs(len(values))
-            return all(is_bearable(v, t) for v, t in zip(values, types, strict=True))
+            check = self._check
+            return all(check(v, t) for v, t in zip(values, types, strict=True))
 
     def compute_distance(self, values: tuple[object, ...], /) -> int:
         """For given values, computes the edit distance between these vales and this
@@ -331,8 +344,9 @@ class Signature(Comparable):
 
         # Additionally count one for every mismatching value above the
         # extra/missing arguments. There can be fewer types than values.
+        check = self._check
         for v, t in zip(values, types, strict=False):
-            if not is_bearable(v, t):
+            if not check(v, t):
                 distance += 1
 
         return distance
@@ -358,8 +372,9 @@ class Signature(Comparable):
         # there is an explicit mismatch.
         varargs_matched = True
 
+        check = self._check
         for i, (v, t) in enumerate(zip(values, types, strict=False)):
-            if not is_bearable(v, t):
+            if not check(v, t):
                 if i < n_types:
                     mismatches.add(i)
                 else:
@@ -415,7 +430,7 @@ def _bind_matcher(
     if not (k == n or (k < n and signature.has_varargs)):
         return lambda values: False
     types = signature.expand_varargs(n)
-    check = is_bearable
+    check = signature._check
     if n == 1:
         # By far the most common arity, and worth not paying a `zip` for.
         (t,) = types

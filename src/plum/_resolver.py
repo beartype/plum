@@ -13,7 +13,7 @@ from rich.text import Text
 from ._util import argsort
 from plum._method import Method, MethodList
 from plum._signature import Signature
-from plum._type import _literal_key
+from plum._type import _bound_key
 from plum.repr import repr_source_path, rich_repr
 
 
@@ -246,6 +246,8 @@ class Resolver:
         is_cacheable (bool): Whether all methods are cacheable or not.
         literals (frozenset): All `Literal` values in the cacheable generalisations of
             the signatures of the methods.
+        has_generic (bool): Whether any cacheable generalisation of the signatures of
+            the methods has a parametrised user generic.
         cache_key (Callable[[object], object]): Function that computes the cache key of
             an argument.
         warn_redefinition (bool): Throw a warning whenever a method is redefined.
@@ -257,6 +259,7 @@ class Resolver:
         "is_faithful",
         "is_cacheable",
         "literals",
+        "has_generic",
         "cache_key",
         "warn_redefinition",
     )
@@ -276,6 +279,7 @@ class Resolver:
         self.is_faithful: bool = True
         self.is_cacheable: bool = True
         self.literals: frozenset[object] = frozenset()
+        self.has_generic: bool = False
         self.cache_key: Callable[[object], object] = type
         self.warn_redefinition = warn_redefinition
 
@@ -354,10 +358,11 @@ class Resolver:
         # if the generalisations are all faithful.
         general = [m.signature.cacheable_generalisation for m in self.methods]
         self.literals = frozenset().union(*(s.literals for s in general))
+        self.has_generic = any(s.has_generic for s in general)
         if all(s.is_faithful for s in general):
             self.cache_key = type
         else:
-            self.cache_key = _literal_key(self.literals)
+            self.cache_key = _bound_key(self.literals, self.has_generic)
 
     def __len__(self) -> int:
         return len(self.methods)

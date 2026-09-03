@@ -1,5 +1,6 @@
 import inspect
 import operator
+import typing
 import weakref
 from collections.abc import Callable, Iterable
 from numbers import Number as Num, Real as Re
@@ -12,7 +13,7 @@ from beartype.vale import Is
 
 import plum
 from plum import Signature as Sig
-from plum._type import _literal_key
+from plum._type import _bound_key
 from plum._util import Missing
 
 
@@ -580,7 +581,7 @@ def test_cacheable_generalisation_depends_only_on_the_key(hint):
     """Test that the cacheable generalisation matches all values with the same cache
     key, or none of them."""
     g = Sig(hint).cacheable_generalisation
-    key = type if g.is_faithful else _literal_key(g.literals)
+    key = type if g.is_faithful else _bound_key(g.literals, g.has_generic)
     matches = {}
     for v in _GENERALISATION_VALUES:
         matches.setdefault(key(v), set()).add(g.match((v,)))
@@ -636,3 +637,27 @@ def test_is_comparable_does_not_call_eq(monkeypatch):
 
     monkeypatch.setattr(Sig, "__eq__", fail)
     assert Sig(int).is_comparable(Sig(int))
+
+
+def test_default_args_signatures_recompute_the_bound_check():
+    """A truncated copy must not inherit the generic-aware check it no longer needs.
+
+    `_check` is `is_bearable_with_orig` only when some type is a user generic. Drop
+    that argument and plain `is_bearable` suffices; carrying the slower one is
+    correct but pays for a lookup no remaining type needs.
+    """
+    from plum._bear import is_bearable
+    from plum._signature import append_default_args
+
+    T = typing.TypeVar("T")
+
+    class G(typing.Generic[T]):
+        pass
+
+    def f(x: int, y: G[int] = None):
+        pass
+
+    full, truncated = append_default_args(Sig(int, G[int]), f)
+    assert full._check is not is_bearable
+    assert truncated.types == (int,)
+    assert truncated._check is is_bearable
