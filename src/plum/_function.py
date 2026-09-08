@@ -491,16 +491,12 @@ class Function(NativeBase):
                 self.clear_cache(reregister=False)
 
     def resolve_method(
-        self,
-        target: tuple[object, ...] | Signature,
-        methods: MethodList | None = None,
+        self, target: tuple[object, ...] | Signature
     ) -> tuple[Callable[..., Any], TypeHint]:
         """Find the method and return type for arguments.
 
         Args:
             target (object): Target.
-            methods (:class:`.method.MethodList`, optional): Narrowed list of methods
-                to consider. See :meth:`.resolver.Resolver.resolve`.
 
         Returns:
             `tuple[function, type]`:
@@ -511,7 +507,7 @@ class Function(NativeBase):
 
         try:
             # Attempt to find the method using the resolver.
-            method = self._resolver.resolve(target, methods)
+            method = self._resolver.resolve(target)
             impl = method.implementation
             return_type = method.return_type
 
@@ -625,10 +621,11 @@ class Function(NativeBase):
 
         If the resolver is uncacheable, the method cannot be cached. Instead, the
         methods that arguments of these runtime types could match are cached under
-        `key`, and resolution considers only those. They include every method that
-        matches, so the result, or the error, is the same as when considering all
-        methods. A `Signature` from `invoke` has no runtime types to narrow on, so it is
-        resolved over all methods.
+        `key`. If they are in resolution order, the first that matches is selected.
+        Otherwise, a unique match is selected. In any other case, `target` is resolved
+        over all methods, which also takes into account registrations made since the
+        methods were cached. A `Signature` from `invoke` has no runtime types to narrow
+        on, so it is resolved over all methods.
 
         Args:
             target (tuple or :class:`.signature.Signature`): Arguments, or a signature
@@ -640,7 +637,6 @@ class Function(NativeBase):
             tuple[function, type]: Method and return type.
         """
         __tracebackhide__ = True
-        methods: MethodList | None = None
         if isinstance(target, tuple) and not self._resolver.is_cacheable:
             # The cache key of an uncacheable resolver is `type`, so `key` holds the
             # runtime types of the arguments, which is all that `might_match` uses.
@@ -664,7 +660,7 @@ class Function(NativeBase):
             if bucket is not None:
                 # The entries hold methods that are already converted for `async def`,
                 # see `_build_verify_bucket`, so they can be returned as they are.
-                methods, entries, first_wins = bucket
+                _, entries, first_wins = bucket
                 if first_wins:
                     # The bucket is in resolution order, so the first method that
                     # matches is the one full resolution would select; see
@@ -698,7 +694,9 @@ class Function(NativeBase):
         # takes `self._cache` before computing the key: afterwards, `cache` is either
         # still the live cache, or the old dictionary, which nothing reads any more, so
         # storing into it is harmless.
-        method, return_type = self.resolve_method(target, methods)
+        # Resolve over all methods, not over those of a bucket, which may predate a
+        # registration.
+        method, return_type = self.resolve_method(target)
 
         method, return_type = _convert_async(method, return_type)
 
