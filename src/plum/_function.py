@@ -27,7 +27,8 @@ from ._wraps import update_wrapper, update_wrapper_names
 
 _VerifyEntry = tuple[Callable[[tuple[object, ...]], bool], Callable[..., Any], TypeHint]
 """A method of a verify-cache bucket, prepared for verification: a matcher bound to
-the arity of the bucket, the implementation, and the return type."""
+the arity of the bucket, and the method and return type as `_convert_async` gives
+them."""
 
 _VerifyBucket = tuple[tuple[_VerifyEntry, ...], bool]
 """A verify-cache bucket: the entries of the narrowed methods, and whether the first
@@ -710,8 +711,9 @@ class Function(NativeBase):
         Args:
             args (tuple[object, ...]): Arguments that missed the cache.
             types (tuple[:obj:`.TypeHint`, ...]): Key to store the bucket under.
-            cache (dict): :attr:`_verify_cache` as captured before resolving, for the
-                reason given in `_store`.
+            cache (dict): :attr:`_verify_cache` as the caller took it. If
+                `clear_cache` replaces it in the meantime, the bucket goes into the old
+                dictionary, which nothing reads any more.
 
         Returns:
             :obj:`_VerifyBucket`: The bucket.
