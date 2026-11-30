@@ -26,6 +26,50 @@ class Real:
 ```
 
 
+## Inheritance
+
+When a subclass defines a dispatched method with the same name as a base-class
+method, it gets its own overloads. Plum tries the subclass overloads first and
+falls back to the base method in Python's method resolution order (MRO) when
+none of the subclass overloads match.
+
+```python
+from numbers import Real as RealNumber
+
+from plum import dispatch
+
+
+class Scaler:
+    @dispatch
+    def scale(self, value: int):
+        return value * 2
+
+    @dispatch
+    def scale(self, value: complex):
+        return value * 2
+
+
+class RealScaler(Scaler):
+    @dispatch
+    def scale(self, value: RealNumber):
+        return value * 3
+```
+
+The subclass's `RealNumber` overload handles integers, even though the base has
+a more specific `int` overload. A complex number falls back to the base method.
+
+```python
+>>> Scaler().scale(2)
+4
+
+>>> RealScaler().scale(2)
+6
+
+>>> RealScaler().scale(1 + 2j)
+(2+4j)
+```
+
+
 ## Decorators
 
 You can use `@dispatch` together with other decorators, provided the decorators are ordered correctly.
