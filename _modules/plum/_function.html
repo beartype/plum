@@ -351,6 +351,7 @@ document.write(`
   <h1>Source code for plum._function</h1><div class="highlight"><pre>
 <span></span><span class="n">__all__</span> <span class="o">=</span> <span class="p">(</span><span class="s2">&quot;Function&quot;</span><span class="p">,)</span>
 
+<span class="kn">import</span><span class="w"> </span><span class="nn">inspect</span>
 <span class="kn">import</span><span class="w"> </span><span class="nn">os</span>
 <span class="kn">import</span><span class="w"> </span><span class="nn">textwrap</span>
 <span class="kn">import</span><span class="w"> </span><span class="nn">threading</span>
@@ -360,9 +361,15 @@ document.write(`
 <span class="kn">from</span><span class="w"> </span><span class="nn">typing</span><span class="w"> </span><span class="kn">import</span> <span class="n">Any</span><span class="p">,</span> <span class="n">ClassVar</span><span class="p">,</span> <span class="n">Protocol</span><span class="p">,</span> <span class="n">TypeVar</span><span class="p">,</span> <span class="n">overload</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">typing_extensions</span><span class="w"> </span><span class="kn">import</span> <span class="n">Self</span>
 
+<span class="kn">from</span><span class="w"> </span><span class="nn">._async</span><span class="w"> </span><span class="kn">import</span> <span class="n">_async_return_conversion</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">._method</span><span class="w"> </span><span class="kn">import</span> <span class="n">Method</span><span class="p">,</span> <span class="n">MethodList</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">._mypyc</span><span class="w"> </span><span class="kn">import</span> <span class="n">NativeBase</span><span class="p">,</span> <span class="n">mypyc_attr</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">._resolver</span><span class="w"> </span><span class="kn">import</span> <span class="n">AmbiguousLookupError</span><span class="p">,</span> <span class="n">NotFoundLookupError</span><span class="p">,</span> <span class="n">Resolver</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">._resolver</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
+    <span class="n">AmbiguousLookupError</span><span class="p">,</span>
+    <span class="n">NotFoundLookupError</span><span class="p">,</span>
+    <span class="n">Resolver</span><span class="p">,</span>
+    <span class="n">_unwrap_invoked_methods</span><span class="p">,</span>
+<span class="p">)</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">._signature</span><span class="w"> </span><span class="kn">import</span> <span class="n">Signature</span><span class="p">,</span> <span class="n">append_default_args</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">._type</span><span class="w"> </span><span class="kn">import</span> <span class="n">resolve_type_hint</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">._util</span><span class="w"> </span><span class="kn">import</span> <span class="n">TypeHint</span>
@@ -902,6 +909,15 @@ document.write(`
         <span class="c1"># still the live cache, or the old dictionary, which nothing reads any more, so</span>
         <span class="c1"># storing into it is harmless.</span>
         <span class="n">method</span><span class="p">,</span> <span class="n">return_type</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">resolve_method</span><span class="p">(</span><span class="n">target</span><span class="p">)</span>
+
+        <span class="c1"># An `async def` method returns a coroutine, so convert its awaited result</span>
+        <span class="c1"># instead. The wrapper converts, so `return_type` becomes `Any`. Unwrap first,</span>
+        <span class="c1"># since an invoked method can wrap an `async def` too.</span>
+        <span class="n">impl</span> <span class="o">=</span> <span class="n">_unwrap_invoked_methods</span><span class="p">(</span><span class="n">method</span><span class="p">)</span>
+        <span class="k">if</span> <span class="n">return_type</span> <span class="ow">is</span> <span class="ow">not</span> <span class="n">Any</span> <span class="ow">and</span> <span class="n">inspect</span><span class="o">.</span><span class="n">iscoroutinefunction</span><span class="p">(</span><span class="n">impl</span><span class="p">):</span>
+            <span class="n">method</span> <span class="o">=</span> <span class="n">_async_return_conversion</span><span class="p">(</span><span class="n">method</span><span class="p">,</span> <span class="n">return_type</span><span class="p">,</span> <span class="n">_convert</span><span class="p">)</span>
+            <span class="n">return_type</span> <span class="o">=</span> <span class="n">Any</span>
+
         <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_resolver</span><span class="o">.</span><span class="n">is_cacheable</span><span class="p">:</span>
             <span class="n">cache</span><span class="p">[</span><span class="n">key</span><span class="p">]</span> <span class="o">=</span> <span class="n">method</span><span class="p">,</span> <span class="n">return_type</span>
         <span class="k">return</span> <span class="n">method</span><span class="p">,</span> <span class="n">return_type</span>
