@@ -744,7 +744,10 @@ document.write(`
 <span class="sd">            precedence (int, optional): Precedence of the function. If `signature` is</span>
 <span class="sd">                given, then this argument will not be used. Defaults to `0`.</span>
 <span class="sd">        &quot;&quot;&quot;</span>
-        <span class="bp">self</span><span class="o">.</span><span class="n">_pending</span><span class="o">.</span><span class="n">append</span><span class="p">((</span><span class="n">f</span><span class="p">,</span> <span class="n">signature</span><span class="p">,</span> <span class="n">precedence</span><span class="p">))</span></div>
+        <span class="c1"># Serialise against concurrent resolution, which iterates over `_pending` and</span>
+        <span class="c1"># then replaces it: an append in between would go into the discarded list.</span>
+        <span class="k">with</span> <span class="bp">self</span><span class="o">.</span><span class="n">_lock</span><span class="p">:</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">_pending</span><span class="o">.</span><span class="n">append</span><span class="p">((</span><span class="n">f</span><span class="p">,</span> <span class="n">signature</span><span class="p">,</span> <span class="n">precedence</span><span class="p">))</span></div>
 
 
     <span class="k">def</span><span class="w"> </span><span class="nf">_resolve_pending_registrations</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
