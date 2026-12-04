@@ -368,6 +368,7 @@ document.write(`
 <span class="kn">from</span><span class="w"> </span><span class="nn">operator</span><span class="w"> </span><span class="kn">import</span> <span class="n">or_</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">types</span><span class="w"> </span><span class="kn">import</span> <span class="n">GenericAlias</span><span class="p">,</span> <span class="n">UnionType</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">typing</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
+    <span class="n">Annotated</span><span class="p">,</span>
     <span class="n">Any</span><span class="p">,</span>
     <span class="n">Literal</span><span class="p">,</span>
     <span class="n">TypeGuard</span><span class="p">,</span>
@@ -379,7 +380,6 @@ document.write(`
 <span class="p">)</span>
 
 <span class="kn">from</span><span class="w"> </span><span class="nn">beartype.door</span><span class="w"> </span><span class="kn">import</span> <span class="n">TypeHint</span> <span class="k">as</span> <span class="n">TypeHintWrapper</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">beartype.vale._core._valecore</span><span class="w"> </span><span class="kn">import</span> <span class="n">BeartypeValidator</span>
 
 <span class="kn">from</span><span class="w"> </span><span class="nn">._mypyc</span><span class="w"> </span><span class="kn">import</span> <span class="n">mypyc_attr</span>
 
@@ -555,6 +555,9 @@ document.write(`
 <span class="sd">    Returns:</span>
 <span class="sd">        bool: `True` if `x` is a type hint and `False` otherwise.</span>
 <span class="sd">    &quot;&quot;&quot;</span>
+    <span class="c1"># On Python 3.10 and 3.11, `Annotated[t, ...]` has the module of `t`.</span>
+    <span class="k">if</span> <span class="n">get_origin</span><span class="p">(</span><span class="n">x</span><span class="p">)</span> <span class="ow">is</span> <span class="n">Annotated</span><span class="p">:</span>
+        <span class="k">return</span> <span class="kc">True</span>
     <span class="k">try</span><span class="p">:</span>
         <span class="k">if</span> <span class="n">x</span><span class="o">.</span><span class="vm">__module__</span> <span class="o">==</span> <span class="s2">&quot;builtins&quot;</span> <span class="ow">and</span> <span class="nb">type</span><span class="p">(</span><span class="n">x</span><span class="p">)</span> <span class="ow">is</span> <span class="n">GenericAlias</span><span class="p">:</span>
             <span class="c1"># `x` is a subscripted built-in, e.g. `list[int]`.</span>
@@ -595,6 +598,8 @@ document.write(`
 <span class="k">def</span><span class="w"> </span><span class="nf">resolve_type_hint</span><span class="p">(</span><span class="n">x</span><span class="p">:</span> <span class="nb">object</span><span class="p">,</span> <span class="o">/</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">object</span><span class="p">:</span>
 <span class="w">    </span><span class="sd">&quot;&quot;&quot;Resolve all :class:`ResolvableType` in a type or type hint.</span>
 
+<span class="sd">    The metadata of `Annotated` are left as they are.</span>
+
 <span class="sd">    Args:</span>
 <span class="sd">        x (type or type hint): Type hint.</span>
 
@@ -614,8 +619,11 @@ document.write(`
         <span class="k">if</span> <span class="n">origin</span> <span class="ow">is</span> <span class="n">UnionType</span><span class="p">:</span>  <span class="c1"># The new union syntax was used.</span>
             <span class="k">return</span> <span class="n">reduce</span><span class="p">(</span><span class="n">or_</span><span class="p">,</span> <span class="p">(</span><span class="n">resolve_type_hint</span><span class="p">(</span><span class="n">arg</span><span class="p">)</span> <span class="k">for</span> <span class="n">arg</span> <span class="ow">in</span> <span class="n">args</span><span class="p">))</span>
         <span class="k">else</span><span class="p">:</span>
+            <span class="c1"># Only resolve the first argument of `Annotated`: metadata are not hints.</span>
+            <span class="k">if</span> <span class="n">origin</span> <span class="ow">is</span> <span class="n">Annotated</span><span class="p">:</span>
+                <span class="n">args</span> <span class="o">=</span> <span class="p">(</span><span class="n">resolve_type_hint</span><span class="p">(</span><span class="n">args</span><span class="p">[</span><span class="mi">0</span><span class="p">]),</span> <span class="o">*</span><span class="n">args</span><span class="p">[</span><span class="mi">1</span><span class="p">:])</span>
             <span class="c1"># Do not resolve the arguments for `Literal`s.</span>
-            <span class="k">if</span> <span class="n">origin</span> <span class="ow">is</span> <span class="ow">not</span> <span class="n">Literal</span><span class="p">:</span>
+            <span class="k">elif</span> <span class="n">origin</span> <span class="ow">is</span> <span class="ow">not</span> <span class="n">Literal</span><span class="p">:</span>
                 <span class="n">resolved_args</span> <span class="o">=</span> <span class="n">resolve_type_hint</span><span class="p">(</span><span class="n">args</span><span class="p">)</span>
                 <span class="k">assert</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">resolved_args</span><span class="p">,</span> <span class="nb">tuple</span><span class="p">)</span>
                 <span class="n">args</span> <span class="o">=</span> <span class="n">resolved_args</span>
@@ -642,11 +650,6 @@ document.write(`
             <span class="k">return</span> <span class="n">x</span>
 
         <span class="k">return</span> <span class="n">resolve_type_hint</span><span class="p">(</span><span class="n">x</span><span class="o">.</span><span class="n">resolve</span><span class="p">())</span>
-
-    <span class="c1"># For example, `Is[lambda x: x &gt; 0]` is an example of a `BeartypeValidator`.</span>
-    <span class="c1"># We shouldn&#39;t resolve those.</span>
-    <span class="k">elif</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">x</span><span class="p">,</span> <span class="n">BeartypeValidator</span><span class="p">):</span>
-        <span class="k">return</span> <span class="n">x</span>
 
     <span class="k">else</span><span class="p">:</span>
         <span class="n">warnings</span><span class="o">.</span><span class="n">warn</span><span class="p">(</span>
