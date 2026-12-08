@@ -28,10 +28,10 @@ class Real:
 
 ## Inheritance
 
-When a subclass defines a dispatched method with the same name as a base-class
-method, it gets its own overloads. Plum tries the subclass overloads first and
-falls back to the base method in Python's method resolution order (MRO) when
-none of the subclass overloads match.
+When a subclass defines a dispatched method with the same name as a base-class method,
+Plum first tries the methods defined in the subclass.
+It falls back to the base class, following the method resolution order (MRO), only when
+none of them match.
 
 ```python
 from numbers import Real as RealNumber
@@ -55,8 +55,9 @@ class RealScaler(Scaler):
         return value * 3
 ```
 
-The subclass's `RealNumber` overload handles integers, even though the base has
-a more specific `int` overload. A complex number falls back to the base method.
+The `RealNumber` method of the subclass handles integers, even though the base class has
+a more specific `int` method.
+A complex number falls back to the base class.
 
 ```python
 >>> Scaler().scale(2)
