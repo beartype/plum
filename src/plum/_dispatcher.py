@@ -98,10 +98,10 @@ class Dispatcher:
 
         return decorator
 
-    def abstract(self, method: Callable[..., Any], /) -> Function:
+    def abstract(self, method: T, /) -> T:
         """Decorator for an abstract function definition. The abstract function
         definition does not implement any methods."""
-        return self._get_function(method)
+        return cast(T, self._get_function(method))
 
     def _get_function(self, method: Callable[..., Any], /) -> Function:
         # If a class is the owner, use a namespace specific for that class. Otherwise,
