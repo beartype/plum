@@ -216,6 +216,23 @@ def test_varargs_tie_breaking(dispatch: plum.Dispatcher):
     assert f(1.0, 1, 1) == "num and ints"
 
 
+def test_varargs_minimum_arity(dispatch: plum.Dispatcher):
+    @dispatch
+    def f(x: int, *xs: int):
+        return "nonempty"
+
+    @dispatch
+    def f(*xs: int):
+        return "fallback"
+
+    assert f() == "fallback"
+    assert f(1) == "nonempty"
+    assert f(1, 2) == "nonempty"
+
+    assert Sig(int, varargs=int) < Sig(varargs=int)
+    assert not Sig(varargs=int) <= Sig(int, varargs=int)
+
+
 def test_117_case1(dispatch: plum.Dispatcher):
     class A:
         pass

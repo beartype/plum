@@ -203,6 +203,12 @@ class Signature(Comparable):
             _type_hint_eq(x, y) for x, y in zip(self_types, other_types, strict=True)
         ):
             if self.has_varargs and other.has_varargs:
+                # Expansion hides the minimum arity. With equal tails, the signature
+                # requiring more arguments accepts a strict subset of the calls.
+                if len(self.types) != len(other.types) and _type_hint_eq(
+                    self.varargs, other.varargs
+                ):
+                    return len(self.types) > len(other.types)
                 return _type_hint_le(self.varargs, other.varargs)
 
             # Having variable arguments makes you slightly larger.
