@@ -68,7 +68,7 @@ class Signature(Comparable):
     def __init__(
         self,
         *types: TypeHint,
-        # Not `_default_varargs`/`_default_precedence`: built with mypy 1.18 or 1.19,
+        # Not `_default_varargs`/`_default_precedence`: built with `mypy` 1.18 or 1.19,
         # the compiled module fails on import with a `KeyError` for those names.
         varargs: TypeHint | _MissingType = Missing,
         precedence: int = 0,
