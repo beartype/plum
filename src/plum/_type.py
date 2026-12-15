@@ -9,6 +9,7 @@ __all__ = (
 )
 
 import abc
+import enum
 import sys
 import typing
 import warnings
@@ -539,7 +540,8 @@ def is_cacheable(x: object, /) -> bool:
     """Check whether a type hint is cacheable.
 
     A type or type hint `t` is defined _cacheable_ if, for all `x`, whether `x` matches
-    `t` depends only on `cache_key(x)`. Every faithful type is cacheable.
+    `t` depends only on `cache_key(x, literals)`, where `literals` holds all `Literal`
+    values in `t`. Every faithful type is cacheable.
 
     Args:
         x (type or type hint): Type hint.
@@ -554,9 +556,16 @@ def _is_cacheable(x: object, /) -> bool:
     if _is_hint(x) and get_args(x) != ():
         origin = get_origin(x)
         if origin is type:
-            # A class `t1` matches `type[t2]` if `issubclass(t1, t2)`. If `t2` is
-            # faithful, this depends only on `t1`, which `cache_key` captures.
+            # `is_bearable(x, type[t2])` requires `isinstance(x, type)`: only a class
+            # can match, so e.g. `list[int]` does not match `type[list]`. A class `t1`
+            # matches if `issubclass(t1, t2)`. Only a faithful `t2` is accepted, e.g. a
+            # class or a union of classes. Whether `t1` matches then depends only on
+            # `t1` itself, which `cache_key` keys by identity.
             return all(_is_faithful(arg) for arg in get_args(x))
+        if origin is Literal:
+            # `x` can only match a `Literal` that holds a value equal to `x`. For such
+            # an `x`, `cache_key` holds `x` itself and not only `type(x)`.
+            return True
         if origin in UNION_TYPES:
             return all(_is_cacheable(arg) for arg in get_args(x))
     if isinstance(x, (tuple, list)):
@@ -584,21 +593,92 @@ class _Identity:
         return type(other) is _Identity and self.obj is other.obj
 
 
-def cache_key(x: object, /) -> tuple[object, ...]:
+def _literals(x: object, /) -> frozenset[object]:
+    """Collect all `Literal` values in a resolved type hint.
+
+    Args:
+        x (type or type hint): Resolved type hint.
+
+    Returns:
+        frozenset: All `Literal` values in `x`.
+    """
+    if _is_hint(x):
+        if get_origin(x) is Literal:
+            return frozenset(get_args(x))
+        return frozenset().union(*map(_literals, get_args(x)))
+    if isinstance(x, (tuple, list)):
+        return frozenset().union(*map(_literals, x))
+    return frozenset()
+
+
+_LITERAL_TYPES: frozenset[type] = frozenset({bool, int, str, bytes, type(None)})
+"""frozenset: Exact types whose values a `Literal` can hold."""
+
+_LITERAL_BASES: tuple[type, ...] = (int, str, bytes, enum.Enum)
+"""tuple: Bases whose instances can match a `Literal`. `bool` and `NoneType` cannot be
+subclassed."""
+
+
+def cache_key(
+    x: object, /, literals: frozenset[object] = frozenset()
+) -> tuple[object, ...]:
     """Get a cache key for `x`.
 
-    If `is_cacheable(t)`, then whether `x` matches `t` depends only on `cache_key(x)`.
+    If `is_cacheable(t)` and `literals` contains all `Literal` values in `t`, then
+    whether `x` matches `t` depends only on `cache_key(x, literals)`.
 
     Args:
         x (object): Object.
+        literals (frozenset, optional): All `Literal` values to account for. Defaults to
+            `frozenset()`.
 
     Returns:
         tuple: Cache key.
     """
-    # Key a class by identity, since matching `type[t]` depends on the class itself. A
-    # class whose metaclass is `type` already hashes by `id` and compares by identity.
-    # Any other metaclass can make distinct classes compare equal or make a class
-    # unhashable, so wrap such a class in `_Identity`.
-    if isinstance(x, type):
-        return type(x), (x if type(x) is type else _Identity(x))
-    return type(x), None
+    return _literal_key(literals)(x)
+
+
+def _literal_key(
+    literals: frozenset[object], /
+) -> Callable[[object], tuple[object, ...]]:
+    """Get `cache_key` with `literals` bound.
+
+    Args:
+        literals (frozenset): All `Literal` values to account for.
+
+    Returns:
+        Callable[[object], tuple]: Function that computes `cache_key(x, literals)`.
+    """
+
+    def key(x: object, /) -> tuple[object, ...]:
+        tx = type(x)
+
+        # `Literal`, where `x` is of a built-in type that a `Literal` can hold: `x` can
+        # only match a `Literal` that holds a value equal to `x`. For these types, equal
+        # values have equal hashes, so `x in literals` tells whether `x` can match any
+        # `Literal`. Key `x` by its value only if it can, so that all other values of
+        # `type(x)` share one entry.
+        if tx in _LITERAL_TYPES:
+            return tx, (x if x in literals else None)
+
+        # `type[t]`: `x` can only match `type[t]` if it is a class, i.e.
+        # `isinstance(x, type)`, see `_is_cacheable`. Key a class by identity, since
+        # matching `type[t]` depends on the class itself. A class whose metaclass is
+        # `type` already hashes by `id` and compares by identity. Any other metaclass
+        # can make distinct classes compare equal or make a class unhashable, so wrap
+        # such a class in `_Identity`.
+        if isinstance(x, type):
+            return tx, (x if tx is type else _Identity(x))
+
+        # `Literal`, where `x` is an enum member or an instance of a subclass of `int`,
+        # `str` or `bytes`: such an `x` can match a `Literal` too, but its `__eq__` and
+        # `__hash__` are user code, so `x in literals` cannot be trusted. Key it by
+        # identity.
+        if literals and isinstance(x, _LITERAL_BASES):
+            return tx, _Identity(x)
+
+        # Faithful types: any other `x` can only match a faithful type `t`, which it
+        # does if `issubclass(tx, t)`, so `tx` suffices.
+        return tx, None
+
+    return key
