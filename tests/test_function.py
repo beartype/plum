@@ -766,10 +766,16 @@ def test_method_replaced_during_resolution_is_not_cached(monkeypatch, dispatch):
 
 
 @pytest.mark.parametrize(
-    "wrap", [Function, lambda f: _BoundFunction(Function(f), None)]
+    "wrap",
+    [
+        Function,
+        lambda f: _BoundFunction(Function(f), None),
+        lambda f: Function(f).dispatch(f).invoke(object),
+        lambda f: _BoundFunction(Function(f), None).invoke(),
+    ],
 )
 def test_weakref_and_doc_assignment(wrap):
-    """Both must be weak-referenceable (#318) and accept `__doc__` assignment (#317)."""
+    """All must be weak-referenceable (#318) and accept `__doc__` assignment (#317)."""
 
     def f(x):
         """Original."""
