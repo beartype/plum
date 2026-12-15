@@ -32,11 +32,12 @@ so a new entry could be added for every call. When the limit is reached, the cac
 emptied."""
 
 _VERIFY_CACHE_LIMIT = 4096
-"""Maximum number of entries in the verify cache of a function.
+"""int: Maximum number of entries in the verify cache of a function.
 
-The verify cache is keyed on the runtime types of the arguments, so it can grow with
-the product of the numbers of types passed for each argument. Past the cap, a call
-considers every method: the cap costs time, never correctness."""
+The verify cache maps the runtime types of the arguments to the methods that are left
+to verify with `Signature.match`. It can grow with the product of the numbers of types
+passed for each argument. Once it is full, runtime types that are not in it are resolved
+over all methods."""
 
 # Annotated (not left to inference as `None`) so a `mypyc`-compiled `_function` accepts
 # the external assignment `plum._function._promised_convert = convert` in `_promotion`.
@@ -608,6 +609,12 @@ class Function(NativeBase):
         __tracebackhide__ = True
         methods: MethodList | None = None
         if isinstance(target, tuple) and not self._resolver.is_cacheable:
+            # The cache key of an uncacheable resolver is `type`, so `key` holds the
+            # runtime types of the arguments, which is all that `might_match` uses.
+            # This runs without `self._lock`, like the method cache below. A
+            # registration updates the methods before `clear_cache` drops the verify
+            # cache, so methods narrowed from an outdated list can only end up in a
+            # verify cache that nothing reads any more.
             verify_cache = self._verify_cache
             if verify_cache is None:
                 verify_cache = self._verify_cache = {}

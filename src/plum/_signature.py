@@ -49,10 +49,21 @@ def _class_is_honest(t: type, /) -> bool:
     `isinstance` consults `__class__`, which a class can override directly or through
     `__getattribute__`. For instances of such a class, `isinstance` depends on the value
     and not only on its type.
+
+    Args:
+        t (type): Type.
+
+    Returns:
+        bool: `True` if instances of `t` report `t` as their `__class__`.
     """
     return (
         t not in _PROXY_TYPES
+        # A `__getattribute__` written in Python is a function, while one that comes
+        # from a C type is a slot wrapper. Of the C types, the proxies above are the
+        # ones known to fake `__class__`.
         and isinstance(t.__getattribute__, WrapperDescriptorType)
+        # `object` defines the `__class__` descriptor that every class inherits, so
+        # only a definition further down the MRO is an override.
         and all("__class__" not in vars(c) for c in t.__mro__ if c is not object)
     )
 
@@ -75,7 +86,9 @@ def _might_match_hint(v: object, t: TypeHint, /) -> bool:
 
     origin = get_origin(t)
     if origin in UNION_TYPES:
-        # A union is matched precisely if one of its members is.
+        # A union matches if one of its members matches. This must come before the
+        # check on the origin below: the origin of `int | None` is itself a faithful
+        # class, so that check would rule out every value.
         return any(_might_match_hint(v, arg) for arg in get_args(t))
     if origin is Annotated:
         # The metadata of an `Annotated` can only reject further, so whether the
