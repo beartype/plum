@@ -88,7 +88,7 @@ system, which is *invariant*.
 For example, this means that `list[T1]` is a subtype of `list[T2]` whenever
 `T1` is a subtype of `T2`.
 
-## Performance and Faithful Types
+## Performance, Cacheable and Faithful Types
 
 Plum achieves performance by caching the dispatch process.
 Unfortunately, efficient caching is not always possible.
@@ -132,10 +132,11 @@ A function that dispatches on `Literal` also keeps instances of subclasses of `i
 `str` and `bytes` alive, and empties its cache when it reaches 4096 entries.
 ```
 
-Methods which have signatures that depend only on cacheable types will
-be performant.
-On the other hand, methods which have one or more signatures with one or more
-uncacheable types cannot use caching and will therefore be less performant.
+If every method of a function uses only cacheable types, then Plum caches which method the arguments match, and a repeated call is a single dictionary lookup.
+If any method uses an uncacheable type, then Plum cannot cache the method.
+It instead caches which methods arguments of the given types could match, and checks only those on every call.
+This is slower, but faster than checking every method.
+Both caches are cleared by `f.clear_cache()` and `plum.clear_all_cache()`.
 
 Example:
 
