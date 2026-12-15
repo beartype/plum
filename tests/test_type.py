@@ -7,6 +7,7 @@ from typing import Annotated, Any, Literal, Union
 
 import pytest
 
+from plum._bear import is_bearable
 from plum._type import (
     ModuleType,
     PromisedType,
@@ -479,6 +480,10 @@ def test_cache_key():
     assert cache_key(True) != cache_key(1)
     assert cache_key(int) == cache_key(int)
     assert cache_key(int) != cache_key(str)
+    # Values that are not classes share the key of their type. For `type[t]`, this is
+    # only valid because nothing but a class can match it.
+    assert cache_key(list[int]) == cache_key(tuple[int])
+    assert not is_bearable(list[int], type[list])
 
 
 def test_cache_key_metaclass_eq():
@@ -507,40 +512,6 @@ def test_cache_key_metaclass_eq():
         pass
 
     assert cache_key(A) != cache_key(B)
-
-
-def test_type_hint_eq_generic_origin(dispatch):
-    """Regression test for https://github.com/beartype/beartype/issues/745.
-
-    Generic aliases with equal arguments but different origins must differ.
-    """
-    T = typing.TypeVar("T")
-
-    class Base(typing.Generic[T]):
-        pass
-
-    class Sub(Base[T]):
-        pass
-
-    class Unrelated(typing.Generic[T]):
-        pass
-
-    assert not _type_hint_eq(Base[int], Sub[int])
-    assert not _type_hint_eq(Base[int], Unrelated[int])
-    assert not _type_hint_eq(list[Base[int]], list[Sub[int]])
-    assert _type_hint_eq(Base[int], Base[int])
-
-    @dispatch
-    def f(x: Base[int]):
-        return "base"
-
-    @dispatch
-    def f(x: Sub[int]):
-        return "sub"
-
-    assert len(f.methods) == 2
-    assert f(Base[int]()) == "base"
-    assert f(Sub[int]()) == "sub"
 
 
 def test_cache_key_literals():
@@ -590,3 +561,37 @@ def test_literals():
     assert _literals(Literal[1, "a"]) == {1, "a"}
     assert _literals(Union[Literal[1], Literal[2], int]) == {1, 2}  # noqa: UP007
     assert _literals((Literal[1], Literal[True])) == {1}
+
+
+def test_type_hint_eq_generic_origin(dispatch):
+    """Regression test for https://github.com/beartype/beartype/issues/745.
+
+    Generic aliases with equal arguments but different origins must differ.
+    """
+    T = typing.TypeVar("T")
+
+    class Base(typing.Generic[T]):
+        pass
+
+    class Sub(Base[T]):
+        pass
+
+    class Unrelated(typing.Generic[T]):
+        pass
+
+    assert not _type_hint_eq(Base[int], Sub[int])
+    assert not _type_hint_eq(Base[int], Unrelated[int])
+    assert not _type_hint_eq(list[Base[int]], list[Sub[int]])
+    assert _type_hint_eq(Base[int], Base[int])
+
+    @dispatch
+    def f(x: Base[int]):
+        return "base"
+
+    @dispatch
+    def f(x: Sub[int]):
+        return "sub"
+
+    assert len(f.methods) == 2
+    assert f(Base[int]()) == "base"
+    assert f(Sub[int]()) == "sub"

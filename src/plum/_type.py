@@ -556,11 +556,15 @@ def _is_cacheable(x: object, /) -> bool:
     if _is_hint(x) and get_args(x) != ():
         origin = get_origin(x)
         if origin is type:
-            # A class `t1` matches `type[t2]` if `issubclass(t1, t2)`. If `t2` is
-            # faithful, this depends only on `t1`, which `cache_key` captures.
+            # `is_bearable(x, type[t2])` requires `isinstance(x, type)`: only a class
+            # can match, so e.g. `list[int]` does not match `type[list]`. A class `t1`
+            # matches if `issubclass(t1, t2)`. Only a faithful `t2` is accepted, e.g. a
+            # class or a union of classes. Whether `t1` matches then depends only on
+            # `t1` itself, which `cache_key` keys by identity.
             return all(_is_faithful(arg) for arg in get_args(x))
         if origin is Literal:
-            # `cache_key` captures the values that a `Literal` names.
+            # `x` can only match a `Literal` that holds a value equal to `x`. For such
+            # an `x`, `cache_key` holds `x` itself and not only `type(x)`.
             return True
         if origin in UNION_TYPES:
             return all(_is_cacheable(arg) for arg in get_args(x))
@@ -648,24 +652,33 @@ def _literal_key(
 
     def key(x: object, /) -> tuple[object, ...]:
         tx = type(x)
-        # `x` can only match a `Literal` that holds a value equal to `x`. For the
-        # built-in types that a `Literal` can hold, equal values have equal hashes, so
-        # `x in literals` tells whether `x` can match any `Literal`. Key `x` by itself
-        # only if it can, so that all other values of `type(x)` share one entry. If
-        # `literals` is empty, this gives `(tx, None)`, so it needs no check.
+
+        # `Literal`, where `x` is of a built-in type that a `Literal` can hold: `x` can
+        # only match a `Literal` that holds a value equal to `x`. For these types, equal
+        # values have equal hashes, so `x in literals` tells whether `x` can match any
+        # `Literal`. Key `x` by its value only if it can, so that all other values of
+        # `type(x)` share one entry.
         if tx in _LITERAL_TYPES:
             return tx, (x if x in literals else None)
-        # Key a class by identity, since matching `type[t]` depends on the class itself.
-        # A class whose metaclass is `type` already hashes by `id` and compares by
-        # identity. Any other metaclass can make distinct classes compare equal or make
-        # a class unhashable, so wrap such a class in `_Identity`.
+
+        # `type[t]`: `x` can only match `type[t]` if it is a class, i.e.
+        # `isinstance(x, type)`, see `_is_cacheable`. Key a class by identity, since
+        # matching `type[t]` depends on the class itself. A class whose metaclass is
+        # `type` already hashes by `id` and compares by identity. Any other metaclass
+        # can make distinct classes compare equal or make a class unhashable, so wrap
+        # such a class in `_Identity`.
         if isinstance(x, type):
             return tx, (x if tx is type else _Identity(x))
-        # An enum member or an instance of a subclass of `int`, `str` or `bytes` can
-        # match a `Literal` too, but its `__eq__` and `__hash__` are user code, so key
-        # it by identity.
+
+        # `Literal`, where `x` is an enum member or an instance of a subclass of `int`,
+        # `str` or `bytes`: such an `x` can match a `Literal` too, but its `__eq__` and
+        # `__hash__` are user code, so `x in literals` cannot be trusted. Key it by
+        # identity.
         if literals and isinstance(x, _LITERAL_BASES):
             return tx, _Identity(x)
+
+        # Faithful types: any other `x` can only match a faithful type `t`, which it
+        # does if `issubclass(tx, t)`, so `tx` suffices.
         return tx, None
 
     return key
