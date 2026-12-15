@@ -416,6 +416,7 @@ document.write(`
 <li class="toc-h4 nav-item toc-entry"><a class="reference internal nav-link" href="#plum._signature.Signature.precedence"><code class="docutils literal notranslate"><span class="pre">Signature.precedence</span></code></a></li>
 <li class="toc-h4 nav-item toc-entry"><a class="reference internal nav-link" href="#plum._signature.Signature.is_faithful"><code class="docutils literal notranslate"><span class="pre">Signature.is_faithful</span></code></a></li>
 <li class="toc-h4 nav-item toc-entry"><a class="reference internal nav-link" href="#plum._signature.Signature.is_cacheable"><code class="docutils literal notranslate"><span class="pre">Signature.is_cacheable</span></code></a></li>
+<li class="toc-h4 nav-item toc-entry"><a class="reference internal nav-link" href="#plum._signature.Signature.literals"><code class="docutils literal notranslate"><span class="pre">Signature.literals</span></code></a></li>
 <li class="toc-h4 nav-item toc-entry"><a class="reference internal nav-link" href="#plum._signature.Signature.compute_distance"><code class="docutils literal notranslate"><span class="pre">Signature.compute_distance()</span></code></a></li>
 <li class="toc-h4 nav-item toc-entry"><a class="reference internal nav-link" href="#plum._signature.Signature.compute_mismatches"><code class="docutils literal notranslate"><span class="pre">Signature.compute_mismatches()</span></code></a></li>
 <li class="toc-h4 nav-item toc-entry"><a class="reference internal nav-link" href="#plum._signature.Signature.expand_varargs"><code class="docutils literal notranslate"><span class="pre">Signature.expand_varargs()</span></code></a></li>
@@ -597,12 +598,17 @@ this value upon retrieval.</p></li>
 
 <dl class="py function">
 <dt class="sig sig-object py" id="plum._type.cache_key">
-<span class="sig-prename descclassname"><span class="pre">plum._type.</span></span><span class="sig-name descname"><span class="pre">cache_key</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">x</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><span class="pre">object</span></span></em>, <em class="sig-param"><span class="o"><span class="pre">/</span></span></em><span class="sig-paren">)</span> <span class="sig-return"><span class="sig-return-icon">&#x2192;</span> <span class="sig-return-typehint"><span class="pre">tuple</span><span class="p"><span class="pre">[</span></span><span class="pre">object</span><span class="p"><span class="pre">,</span></span><span class="w"> </span><span class="p"><span class="pre">...</span></span><span class="p"><span class="pre">]</span></span></span></span><a class="reference internal" href="_modules/plum/_type.html#cache_key"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#plum._type.cache_key" title="Link to this definition">#</a></dt>
+<span class="sig-prename descclassname"><span class="pre">plum._type.</span></span><span class="sig-name descname"><span class="pre">cache_key</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">x</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><span class="pre">object</span></span></em>, <em class="sig-param"><span class="o"><span class="pre">/</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">literals</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><span class="pre">frozenset</span><span class="p"><span class="pre">[</span></span><span class="pre">object</span><span class="p"><span class="pre">]</span></span></span><span class="w"> </span><span class="o"><span class="pre">=</span></span><span class="w"> </span><span class="default_value"><span class="pre">frozenset({})</span></span></em><span class="sig-paren">)</span> <span class="sig-return"><span class="sig-return-icon">&#x2192;</span> <span class="sig-return-typehint"><span class="pre">tuple</span><span class="p"><span class="pre">[</span></span><span class="pre">object</span><span class="p"><span class="pre">,</span></span><span class="w"> </span><span class="p"><span class="pre">...</span></span><span class="p"><span class="pre">]</span></span></span></span><a class="reference internal" href="_modules/plum/_type.html#cache_key"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#plum._type.cache_key" title="Link to this definition">#</a></dt>
 <dd><p>Get a cache key for <cite>x</cite>.</p>
-<p>If <cite>is_cacheable(t)</cite>, then whether <cite>x</cite> matches <cite>t</cite> depends only on <cite>cache_key(x)</cite>.</p>
+<p>If <cite>is_cacheable(t)</cite> and <cite>literals</cite> contains all <cite>Literal</cite> values in <cite>t</cite>, then
+whether <cite>x</cite> matches <cite>t</cite> depends only on <cite>cache_key(x, literals)</cite>.</p>
 <dl class="field-list simple">
 <dt class="field-odd">Parameters<span class="colon">:</span></dt>
-<dd class="field-odd"><p><strong>x</strong> (<em>object</em>) – Object.</p>
+<dd class="field-odd"><ul class="simple">
+<li><p><strong>x</strong> (<em>object</em>) – Object.</p></li>
+<li><p><strong>literals</strong> (<em>frozenset</em><em>, </em><em>optional</em>) – All <cite>Literal</cite> values to account for. Defaults to
+<cite>frozenset()</cite>.</p></li>
+</ul>
 </dd>
 <dt class="field-even">Returns<span class="colon">:</span></dt>
 <dd class="field-even"><p>Cache key.</p>
@@ -618,7 +624,8 @@ this value upon retrieval.</p></li>
 <span class="sig-prename descclassname"><span class="pre">plum._type.</span></span><span class="sig-name descname"><span class="pre">is_cacheable</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">x</span></span><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="n"><span class="pre">object</span></span></em>, <em class="sig-param"><span class="o"><span class="pre">/</span></span></em><span class="sig-paren">)</span> <span class="sig-return"><span class="sig-return-icon">&#x2192;</span> <span class="sig-return-typehint"><span class="pre">bool</span></span></span><a class="reference internal" href="_modules/plum/_type.html#is_cacheable"><span class="viewcode-link"><span class="pre">[source]</span></span></a><a class="headerlink" href="#plum._type.is_cacheable" title="Link to this definition">#</a></dt>
 <dd><p>Check whether a type hint is cacheable.</p>
 <p>A type or type hint <cite>t</cite> is defined _cacheable_ if, for all <cite>x</cite>, whether <cite>x</cite> matches
-<cite>t</cite> depends only on <cite>cache_key(x)</cite>. Every faithful type is cacheable.</p>
+<cite>t</cite> depends only on <cite>cache_key(x, literals)</cite>, where <cite>literals</cite> holds all <cite>Literal</cite>
+values in <cite>t</cite>. Every faithful type is cacheable.</p>
 <dl class="field-list simple">
 <dt class="field-odd">Parameters<span class="colon">:</span></dt>
 <dd class="field-odd"><p><strong>x</strong> (<em>type</em><em> or </em><em>type hint</em>) – Type hint.</p>
@@ -768,6 +775,17 @@ arguments.</p>
 <dl class="field-list simple">
 <dt class="field-odd">Type<span class="colon">:</span></dt>
 <dd class="field-odd"><p>bool</p>
+</dd>
+</dl>
+</dd></dl>
+
+<dl class="py attribute">
+<dt class="sig sig-object py" id="plum._signature.Signature.literals">
+<span class="sig-name descname"><span class="pre">literals</span></span><a class="headerlink" href="#plum._signature.Signature.literals" title="Link to this definition">#</a></dt>
+<dd><p>All <cite>Literal</cite> values in the types.</p>
+<dl class="field-list simple">
+<dt class="field-odd">Type<span class="colon">:</span></dt>
+<dd class="field-odd"><p>frozenset</p>
 </dd>
 </dl>
 </dd></dl>
@@ -1923,6 +1941,7 @@ scope of the function.</p>
 <li class="toc-h4 nav-item toc-entry"><a class="reference internal nav-link" href="#plum._signature.Signature.precedence"><code class="docutils literal notranslate"><span class="pre">Signature.precedence</span></code></a></li>
 <li class="toc-h4 nav-item toc-entry"><a class="reference internal nav-link" href="#plum._signature.Signature.is_faithful"><code class="docutils literal notranslate"><span class="pre">Signature.is_faithful</span></code></a></li>
 <li class="toc-h4 nav-item toc-entry"><a class="reference internal nav-link" href="#plum._signature.Signature.is_cacheable"><code class="docutils literal notranslate"><span class="pre">Signature.is_cacheable</span></code></a></li>
+<li class="toc-h4 nav-item toc-entry"><a class="reference internal nav-link" href="#plum._signature.Signature.literals"><code class="docutils literal notranslate"><span class="pre">Signature.literals</span></code></a></li>
 <li class="toc-h4 nav-item toc-entry"><a class="reference internal nav-link" href="#plum._signature.Signature.compute_distance"><code class="docutils literal notranslate"><span class="pre">Signature.compute_distance()</span></code></a></li>
 <li class="toc-h4 nav-item toc-entry"><a class="reference internal nav-link" href="#plum._signature.Signature.compute_mismatches"><code class="docutils literal notranslate"><span class="pre">Signature.compute_mismatches()</span></code></a></li>
 <li class="toc-h4 nav-item toc-entry"><a class="reference internal nav-link" href="#plum._signature.Signature.expand_varargs"><code class="docutils literal notranslate"><span class="pre">Signature.expand_varargs()</span></code></a></li>

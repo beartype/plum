@@ -360,6 +360,7 @@ document.write(`
 <span class="p">)</span>
 
 <span class="kn">import</span><span class="w"> </span><span class="nn">abc</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">enum</span>
 <span class="kn">import</span><span class="w"> </span><span class="nn">sys</span>
 <span class="kn">import</span><span class="w"> </span><span class="nn">typing</span>
 <span class="kn">import</span><span class="w"> </span><span class="nn">warnings</span>
@@ -910,7 +911,8 @@ document.write(`
 <span class="w">    </span><span class="sd">&quot;&quot;&quot;Check whether a type hint is cacheable.</span>
 
 <span class="sd">    A type or type hint `t` is defined _cacheable_ if, for all `x`, whether `x` matches</span>
-<span class="sd">    `t` depends only on `cache_key(x)`. Every faithful type is cacheable.</span>
+<span class="sd">    `t` depends only on `cache_key(x, literals)`, where `literals` holds all `Literal`</span>
+<span class="sd">    values in `t`. Every faithful type is cacheable.</span>
 
 <span class="sd">    Args:</span>
 <span class="sd">        x (type or type hint): Type hint.</span>
@@ -926,9 +928,16 @@ document.write(`
     <span class="k">if</span> <span class="n">_is_hint</span><span class="p">(</span><span class="n">x</span><span class="p">)</span> <span class="ow">and</span> <span class="n">get_args</span><span class="p">(</span><span class="n">x</span><span class="p">)</span> <span class="o">!=</span> <span class="p">():</span>
         <span class="n">origin</span> <span class="o">=</span> <span class="n">get_origin</span><span class="p">(</span><span class="n">x</span><span class="p">)</span>
         <span class="k">if</span> <span class="n">origin</span> <span class="ow">is</span> <span class="nb">type</span><span class="p">:</span>
-            <span class="c1"># A class `t1` matches `type[t2]` if `issubclass(t1, t2)`. If `t2` is</span>
-            <span class="c1"># faithful, this depends only on `t1`, which `cache_key` captures.</span>
+            <span class="c1"># `is_bearable(x, type[t2])` requires `isinstance(x, type)`: only a class</span>
+            <span class="c1"># can match, so e.g. `list[int]` does not match `type[list]`. A class `t1`</span>
+            <span class="c1"># matches if `issubclass(t1, t2)`. Only a faithful `t2` is accepted, e.g. a</span>
+            <span class="c1"># class or a union of classes. Whether `t1` matches then depends only on</span>
+            <span class="c1"># `t1` itself, which `cache_key` keys by identity.</span>
             <span class="k">return</span> <span class="nb">all</span><span class="p">(</span><span class="n">_is_faithful</span><span class="p">(</span><span class="n">arg</span><span class="p">)</span> <span class="k">for</span> <span class="n">arg</span> <span class="ow">in</span> <span class="n">get_args</span><span class="p">(</span><span class="n">x</span><span class="p">))</span>
+        <span class="k">if</span> <span class="n">origin</span> <span class="ow">is</span> <span class="n">Literal</span><span class="p">:</span>
+            <span class="c1"># `x` can only match a `Literal` that holds a value equal to `x`. For such</span>
+            <span class="c1"># an `x`, `cache_key` holds `x` itself and not only `type(x)`.</span>
+            <span class="k">return</span> <span class="kc">True</span>
         <span class="k">if</span> <span class="n">origin</span> <span class="ow">in</span> <span class="n">UNION_TYPES</span><span class="p">:</span>
             <span class="k">return</span> <span class="nb">all</span><span class="p">(</span><span class="n">_is_cacheable</span><span class="p">(</span><span class="n">arg</span><span class="p">)</span> <span class="k">for</span> <span class="n">arg</span> <span class="ow">in</span> <span class="n">get_args</span><span class="p">(</span><span class="n">x</span><span class="p">))</span>
     <span class="k">if</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">x</span><span class="p">,</span> <span class="p">(</span><span class="nb">tuple</span><span class="p">,</span> <span class="nb">list</span><span class="p">)):</span>
@@ -956,27 +965,98 @@ document.write(`
         <span class="k">return</span> <span class="nb">type</span><span class="p">(</span><span class="n">other</span><span class="p">)</span> <span class="ow">is</span> <span class="n">_Identity</span> <span class="ow">and</span> <span class="bp">self</span><span class="o">.</span><span class="n">obj</span> <span class="ow">is</span> <span class="n">other</span><span class="o">.</span><span class="n">obj</span>
 
 
+<span class="k">def</span><span class="w"> </span><span class="nf">_literals</span><span class="p">(</span><span class="n">x</span><span class="p">:</span> <span class="nb">object</span><span class="p">,</span> <span class="o">/</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">frozenset</span><span class="p">[</span><span class="nb">object</span><span class="p">]:</span>
+<span class="w">    </span><span class="sd">&quot;&quot;&quot;Collect all `Literal` values in a resolved type hint.</span>
+
+<span class="sd">    Args:</span>
+<span class="sd">        x (type or type hint): Resolved type hint.</span>
+
+<span class="sd">    Returns:</span>
+<span class="sd">        frozenset: All `Literal` values in `x`.</span>
+<span class="sd">    &quot;&quot;&quot;</span>
+    <span class="k">if</span> <span class="n">_is_hint</span><span class="p">(</span><span class="n">x</span><span class="p">):</span>
+        <span class="k">if</span> <span class="n">get_origin</span><span class="p">(</span><span class="n">x</span><span class="p">)</span> <span class="ow">is</span> <span class="n">Literal</span><span class="p">:</span>
+            <span class="k">return</span> <span class="nb">frozenset</span><span class="p">(</span><span class="n">get_args</span><span class="p">(</span><span class="n">x</span><span class="p">))</span>
+        <span class="k">return</span> <span class="nb">frozenset</span><span class="p">()</span><span class="o">.</span><span class="n">union</span><span class="p">(</span><span class="o">*</span><span class="nb">map</span><span class="p">(</span><span class="n">_literals</span><span class="p">,</span> <span class="n">get_args</span><span class="p">(</span><span class="n">x</span><span class="p">)))</span>
+    <span class="k">if</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">x</span><span class="p">,</span> <span class="p">(</span><span class="nb">tuple</span><span class="p">,</span> <span class="nb">list</span><span class="p">)):</span>
+        <span class="k">return</span> <span class="nb">frozenset</span><span class="p">()</span><span class="o">.</span><span class="n">union</span><span class="p">(</span><span class="o">*</span><span class="nb">map</span><span class="p">(</span><span class="n">_literals</span><span class="p">,</span> <span class="n">x</span><span class="p">))</span>
+    <span class="k">return</span> <span class="nb">frozenset</span><span class="p">()</span>
+
+
+<span class="n">_LITERAL_TYPES</span><span class="p">:</span> <span class="nb">frozenset</span><span class="p">[</span><span class="nb">type</span><span class="p">]</span> <span class="o">=</span> <span class="nb">frozenset</span><span class="p">({</span><span class="nb">bool</span><span class="p">,</span> <span class="nb">int</span><span class="p">,</span> <span class="nb">str</span><span class="p">,</span> <span class="nb">bytes</span><span class="p">,</span> <span class="nb">type</span><span class="p">(</span><span class="kc">None</span><span class="p">)})</span>
+<span class="sd">&quot;&quot;&quot;frozenset: Exact types whose values a `Literal` can hold.&quot;&quot;&quot;</span>
+
+<span class="n">_LITERAL_BASES</span><span class="p">:</span> <span class="nb">tuple</span><span class="p">[</span><span class="nb">type</span><span class="p">,</span> <span class="o">...</span><span class="p">]</span> <span class="o">=</span> <span class="p">(</span><span class="nb">int</span><span class="p">,</span> <span class="nb">str</span><span class="p">,</span> <span class="nb">bytes</span><span class="p">,</span> <span class="n">enum</span><span class="o">.</span><span class="n">Enum</span><span class="p">)</span>
+<span class="sd">&quot;&quot;&quot;tuple: Bases whose instances can match a `Literal`. `bool` and `NoneType` cannot be</span>
+<span class="sd">subclassed.&quot;&quot;&quot;</span>
+
+
 <div class="viewcode-block" id="cache_key">
 <a class="viewcode-back" href="../../api.html#plum._type.cache_key">[docs]</a>
-<span class="k">def</span><span class="w"> </span><span class="nf">cache_key</span><span class="p">(</span><span class="n">x</span><span class="p">:</span> <span class="nb">object</span><span class="p">,</span> <span class="o">/</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">tuple</span><span class="p">[</span><span class="nb">object</span><span class="p">,</span> <span class="o">...</span><span class="p">]:</span>
+<span class="k">def</span><span class="w"> </span><span class="nf">cache_key</span><span class="p">(</span>
+    <span class="n">x</span><span class="p">:</span> <span class="nb">object</span><span class="p">,</span> <span class="o">/</span><span class="p">,</span> <span class="n">literals</span><span class="p">:</span> <span class="nb">frozenset</span><span class="p">[</span><span class="nb">object</span><span class="p">]</span> <span class="o">=</span> <span class="nb">frozenset</span><span class="p">()</span>
+<span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">tuple</span><span class="p">[</span><span class="nb">object</span><span class="p">,</span> <span class="o">...</span><span class="p">]:</span>
 <span class="w">    </span><span class="sd">&quot;&quot;&quot;Get a cache key for `x`.</span>
 
-<span class="sd">    If `is_cacheable(t)`, then whether `x` matches `t` depends only on `cache_key(x)`.</span>
+<span class="sd">    If `is_cacheable(t)` and `literals` contains all `Literal` values in `t`, then</span>
+<span class="sd">    whether `x` matches `t` depends only on `cache_key(x, literals)`.</span>
 
 <span class="sd">    Args:</span>
 <span class="sd">        x (object): Object.</span>
+<span class="sd">        literals (frozenset, optional): All `Literal` values to account for. Defaults to</span>
+<span class="sd">            `frozenset()`.</span>
 
 <span class="sd">    Returns:</span>
 <span class="sd">        tuple: Cache key.</span>
 <span class="sd">    &quot;&quot;&quot;</span>
-    <span class="c1"># Key a class by identity, since matching `type[t]` depends on the class itself. A</span>
-    <span class="c1"># class whose metaclass is `type` already hashes by `id` and compares by identity.</span>
-    <span class="c1"># Any other metaclass can make distinct classes compare equal or make a class</span>
-    <span class="c1"># unhashable, so wrap such a class in `_Identity`.</span>
-    <span class="k">if</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">x</span><span class="p">,</span> <span class="nb">type</span><span class="p">):</span>
-        <span class="k">return</span> <span class="nb">type</span><span class="p">(</span><span class="n">x</span><span class="p">),</span> <span class="p">(</span><span class="n">x</span> <span class="k">if</span> <span class="nb">type</span><span class="p">(</span><span class="n">x</span><span class="p">)</span> <span class="ow">is</span> <span class="nb">type</span> <span class="k">else</span> <span class="n">_Identity</span><span class="p">(</span><span class="n">x</span><span class="p">))</span>
-    <span class="k">return</span> <span class="nb">type</span><span class="p">(</span><span class="n">x</span><span class="p">),</span> <span class="kc">None</span></div>
+    <span class="k">return</span> <span class="n">_literal_key</span><span class="p">(</span><span class="n">literals</span><span class="p">)(</span><span class="n">x</span><span class="p">)</span></div>
 
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">_literal_key</span><span class="p">(</span>
+    <span class="n">literals</span><span class="p">:</span> <span class="nb">frozenset</span><span class="p">[</span><span class="nb">object</span><span class="p">],</span> <span class="o">/</span>
+<span class="p">)</span> <span class="o">-&gt;</span> <span class="n">Callable</span><span class="p">[[</span><span class="nb">object</span><span class="p">],</span> <span class="nb">tuple</span><span class="p">[</span><span class="nb">object</span><span class="p">,</span> <span class="o">...</span><span class="p">]]:</span>
+<span class="w">    </span><span class="sd">&quot;&quot;&quot;Get `cache_key` with `literals` bound.</span>
+
+<span class="sd">    Args:</span>
+<span class="sd">        literals (frozenset): All `Literal` values to account for.</span>
+
+<span class="sd">    Returns:</span>
+<span class="sd">        Callable[[object], tuple]: Function that computes `cache_key(x, literals)`.</span>
+<span class="sd">    &quot;&quot;&quot;</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">key</span><span class="p">(</span><span class="n">x</span><span class="p">:</span> <span class="nb">object</span><span class="p">,</span> <span class="o">/</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">tuple</span><span class="p">[</span><span class="nb">object</span><span class="p">,</span> <span class="o">...</span><span class="p">]:</span>
+        <span class="n">tx</span> <span class="o">=</span> <span class="nb">type</span><span class="p">(</span><span class="n">x</span><span class="p">)</span>
+
+        <span class="c1"># `Literal`, where `x` is of a built-in type that a `Literal` can hold: `x` can</span>
+        <span class="c1"># only match a `Literal` that holds a value equal to `x`. For these types, equal</span>
+        <span class="c1"># values have equal hashes, so `x in literals` tells whether `x` can match any</span>
+        <span class="c1"># `Literal`. Key `x` by its value only if it can, so that all other values of</span>
+        <span class="c1"># `type(x)` share one entry.</span>
+        <span class="k">if</span> <span class="n">tx</span> <span class="ow">in</span> <span class="n">_LITERAL_TYPES</span><span class="p">:</span>
+            <span class="k">return</span> <span class="n">tx</span><span class="p">,</span> <span class="p">(</span><span class="n">x</span> <span class="k">if</span> <span class="n">x</span> <span class="ow">in</span> <span class="n">literals</span> <span class="k">else</span> <span class="kc">None</span><span class="p">)</span>
+
+        <span class="c1"># `type[t]`: `x` can only match `type[t]` if it is a class, i.e.</span>
+        <span class="c1"># `isinstance(x, type)`, see `_is_cacheable`. Key a class by identity, since</span>
+        <span class="c1"># matching `type[t]` depends on the class itself. A class whose metaclass is</span>
+        <span class="c1"># `type` already hashes by `id` and compares by identity. Any other metaclass</span>
+        <span class="c1"># can make distinct classes compare equal or make a class unhashable, so wrap</span>
+        <span class="c1"># such a class in `_Identity`.</span>
+        <span class="k">if</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">x</span><span class="p">,</span> <span class="nb">type</span><span class="p">):</span>
+            <span class="k">return</span> <span class="n">tx</span><span class="p">,</span> <span class="p">(</span><span class="n">x</span> <span class="k">if</span> <span class="n">tx</span> <span class="ow">is</span> <span class="nb">type</span> <span class="k">else</span> <span class="n">_Identity</span><span class="p">(</span><span class="n">x</span><span class="p">))</span>
+
+        <span class="c1"># `Literal`, where `x` is an enum member or an instance of a subclass of `int`,</span>
+        <span class="c1"># `str` or `bytes`: such an `x` can match a `Literal` too, but its `__eq__` and</span>
+        <span class="c1"># `__hash__` are user code, so `x in literals` cannot be trusted. Key it by</span>
+        <span class="c1"># identity.</span>
+        <span class="k">if</span> <span class="n">literals</span> <span class="ow">and</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">x</span><span class="p">,</span> <span class="n">_LITERAL_BASES</span><span class="p">):</span>
+            <span class="k">return</span> <span class="n">tx</span><span class="p">,</span> <span class="n">_Identity</span><span class="p">(</span><span class="n">x</span><span class="p">)</span>
+
+        <span class="c1"># Faithful types: any other `x` can only match a faithful type `t`, which it</span>
+        <span class="c1"># does if `issubclass(tx, t)`, so `tx` suffices.</span>
+        <span class="k">return</span> <span class="n">tx</span><span class="p">,</span> <span class="kc">None</span>
+
+    <span class="k">return</span> <span class="n">key</span>
 </pre></div>
 
                 </article>

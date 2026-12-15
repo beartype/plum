@@ -369,6 +369,7 @@ document.write(`
 <span class="kn">from</span><span class="w"> </span><span class="nn">._type</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
     <span class="n">_is_cacheable</span><span class="p">,</span>
     <span class="n">_is_faithful</span><span class="p">,</span>
+    <span class="n">_literals</span><span class="p">,</span>
     <span class="n">_type_hint_eq</span><span class="p">,</span>
     <span class="n">_type_hint_le</span><span class="p">,</span>
     <span class="n">resolve_type_hint</span><span class="p">,</span>
@@ -405,6 +406,7 @@ document.write(`
 <span class="sd">        precedence (int): Precedence.</span>
 <span class="sd">        is_faithful (bool): Whether this signature only uses faithful types.</span>
 <span class="sd">        is_cacheable (bool): Whether this signature only uses cacheable types.</span>
+<span class="sd">        literals (frozenset): All `Literal` values in the types.</span>
 <span class="sd">    &quot;&quot;&quot;</span>
 
     <span class="n">_default_varargs</span><span class="p">:</span> <span class="n">ClassVar</span> <span class="o">=</span> <span class="n">Missing</span>
@@ -416,6 +418,7 @@ document.write(`
         <span class="s2">&quot;precedence&quot;</span><span class="p">,</span>
         <span class="s2">&quot;is_faithful&quot;</span><span class="p">,</span>
         <span class="s2">&quot;is_cacheable&quot;</span><span class="p">,</span>
+        <span class="s2">&quot;literals&quot;</span><span class="p">,</span>
     <span class="p">)</span>
 
     <span class="k">def</span><span class="w"> </span><span class="fm">__init__</span><span class="p">(</span>
@@ -441,6 +444,7 @@ document.write(`
         <span class="bp">self</span><span class="o">.</span><span class="n">is_faithful</span> <span class="o">=</span> <span class="nb">all</span><span class="p">(</span><span class="n">_is_faithful</span><span class="p">(</span><span class="n">t</span><span class="p">)</span> <span class="k">for</span> <span class="n">t</span> <span class="ow">in</span> <span class="n">resolved</span><span class="p">)</span>
         <span class="c1"># A faithful signature is cacheable, so only look at the types again if not.</span>
         <span class="bp">self</span><span class="o">.</span><span class="n">is_cacheable</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">is_faithful</span> <span class="ow">or</span> <span class="nb">all</span><span class="p">(</span><span class="n">_is_cacheable</span><span class="p">(</span><span class="n">t</span><span class="p">)</span> <span class="k">for</span> <span class="n">t</span> <span class="ow">in</span> <span class="n">resolved</span><span class="p">)</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">literals</span><span class="p">:</span> <span class="nb">frozenset</span><span class="p">[</span><span class="nb">object</span><span class="p">]</span> <span class="o">=</span> <span class="nb">frozenset</span><span class="p">()</span><span class="o">.</span><span class="n">union</span><span class="p">(</span><span class="o">*</span><span class="nb">map</span><span class="p">(</span><span class="n">_literals</span><span class="p">,</span> <span class="n">resolved</span><span class="p">))</span>
 
 <div class="viewcode-block" id="Signature.from_callable">
 <a class="viewcode-back" href="../../api.html#plum._signature.Signature.from_callable">[docs]</a>

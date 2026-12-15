@@ -375,6 +375,13 @@ document.write(`
 <span class="kn">from</span><span class="w"> </span><span class="nn">._util</span><span class="w"> </span><span class="kn">import</span> <span class="n">TypeHint</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">._wraps</span><span class="w"> </span><span class="kn">import</span> <span class="n">update_wrapper</span><span class="p">,</span> <span class="n">update_wrapper_names</span>
 
+<span class="n">_LITERAL_CACHE_LIMIT</span> <span class="o">=</span> <span class="mi">4096</span>
+<span class="sd">&quot;&quot;&quot;int: Maximum number of cache entries of a function that dispatches on `Literal`.</span>
+
+<span class="sd">Such a function keys an instance of a subclass of `int`, `str` or `bytes` by identity,</span>
+<span class="sd">so a new entry could be added for every call. When the limit is reached, the cache is</span>
+<span class="sd">emptied.&quot;&quot;&quot;</span>
+
 <span class="c1"># Annotated (not left to inference as `None`) so a `mypyc`-compiled `_function` accepts</span>
 <span class="c1"># the external assignment `plum._function._promised_convert = convert` in `_promotion`.</span>
 <span class="n">_promised_convert</span><span class="p">:</span> <span class="n">Callable</span><span class="p">[</span><span class="o">...</span><span class="p">,</span> <span class="n">Any</span><span class="p">]</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span>
@@ -918,7 +925,12 @@ document.write(`
             <span class="n">method</span> <span class="o">=</span> <span class="n">_async_return_conversion</span><span class="p">(</span><span class="n">method</span><span class="p">,</span> <span class="n">return_type</span><span class="p">,</span> <span class="n">_convert</span><span class="p">)</span>
             <span class="n">return_type</span> <span class="o">=</span> <span class="n">Any</span>
 
-        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">_resolver</span><span class="o">.</span><span class="n">is_cacheable</span><span class="p">:</span>
+        <span class="n">resolver</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_resolver</span>
+        <span class="k">if</span> <span class="n">resolver</span><span class="o">.</span><span class="n">is_cacheable</span><span class="p">:</span>
+            <span class="c1"># Empty a full cache rather than stop caching, so that arguments that are</span>
+            <span class="c1"># first seen later are still cached.</span>
+            <span class="k">if</span> <span class="n">resolver</span><span class="o">.</span><span class="n">literals</span> <span class="ow">and</span> <span class="nb">len</span><span class="p">(</span><span class="n">cache</span><span class="p">)</span> <span class="o">&gt;=</span> <span class="n">_LITERAL_CACHE_LIMIT</span><span class="p">:</span>
+                <span class="n">cache</span><span class="o">.</span><span class="n">clear</span><span class="p">()</span>
             <span class="n">cache</span><span class="p">[</span><span class="n">key</span><span class="p">]</span> <span class="o">=</span> <span class="n">method</span><span class="p">,</span> <span class="n">return_type</span>
         <span class="k">return</span> <span class="n">method</span><span class="p">,</span> <span class="n">return_type</span>
 

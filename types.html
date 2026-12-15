@@ -517,7 +517,18 @@ but <code class="docutils literal notranslate"><span class="pre">Literal[1]</spa
 <p>Every faithful type is cacheable.
 In addition, <code class="docutils literal notranslate"><span class="pre">type[t2]</span></code> is cacheable whenever <code class="docutils literal notranslate"><span class="pre">t2</span></code> is faithful, but it is not faithful:
 a class <code class="docutils literal notranslate"><span class="pre">t1</span></code> matches <code class="docutils literal notranslate"><span class="pre">type[t2]</span></code> if <code class="docutils literal notranslate"><span class="pre">issubclass(t1,</span> <span class="pre">t2)</span></code>, which depends on <code class="docutils literal notranslate"><span class="pre">t1</span></code> itself
-and not only on <code class="docutils literal notranslate"><span class="pre">type(t1)</span></code>.</p>
+and not only on <code class="docutils literal notranslate"><span class="pre">type(t1)</span></code>.
+<code class="docutils literal notranslate"><span class="pre">Literal[...]</span></code> is cacheable as well, since <code class="docutils literal notranslate"><span class="pre">cache_key</span></code> captures the values that the
+<code class="docutils literal notranslate"><span class="pre">Literal</span></code>s of a function name.</p>
+<div class="warning admonition">
+<p class="admonition-title">Cache growth</p>
+<p>The cache holds strong references to the classes and values that a function is called
+with.
+A function that dispatches on <code class="docutils literal notranslate"><span class="pre">type[t]</span></code> therefore keeps every class it is called with
+alive until <code class="docutils literal notranslate"><span class="pre">f.clear_cache()</span></code> or <code class="docutils literal notranslate"><span class="pre">plum.clear_all_cache()</span></code> is called.
+A function that dispatches on <code class="docutils literal notranslate"><span class="pre">Literal</span></code> also keeps instances of subclasses of <code class="docutils literal notranslate"><span class="pre">int</span></code>,
+<code class="docutils literal notranslate"><span class="pre">str</span></code> and <code class="docutils literal notranslate"><span class="pre">bytes</span></code> alive, and empties its cache when it reaches 4096 entries.</p>
+</div>
 <p>Methods which have signatures that depend only on cacheable types will
 be performant.
 On the other hand, methods which have one or more signatures with one or more
@@ -534,15 +545,15 @@ uncacheable types cannot use caching and will therefore be less performant.</p>
 
 
 <span class="nd">@dispatch</span>
-<span class="k">def</span><span class="w"> </span><span class="nf">add_5_unfaithful</span><span class="p">(</span><span class="n">x</span><span class="p">:</span> <span class="n">Literal</span><span class="p">[</span><span class="mi">1</span><span class="p">]):</span>
-    <span class="k">return</span> <span class="n">x</span> <span class="o">+</span> <span class="mi">5</span>
+<span class="k">def</span><span class="w"> </span><span class="nf">add_5_uncacheable</span><span class="p">(</span><span class="n">x</span><span class="p">:</span> <span class="nb">list</span><span class="p">[</span><span class="nb">int</span><span class="p">]):</span>
+    <span class="k">return</span> <span class="n">x</span> <span class="o">+</span> <span class="p">[</span><span class="mi">5</span><span class="p">]</span>
 </pre></div>
 </div>
 <div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="gp">&gt;&gt;&gt; </span><span class="o">%</span><span class="n">timeit</span> <span class="n">add_5_faithful</span><span class="p">(</span><span class="mi">1</span><span class="p">)</span>  
-<span class="go">585 ns ± 6.2 ns per loop (mean ± std. dev. of 7 runs, 1,000,000 loops each)</span>
+<span class="go">382 ns ± 10.2 ns per loop (mean ± std. dev. of 7 runs, 1,000,000 loops each)</span>
 
-<span class="gp">&gt;&gt;&gt; </span><span class="o">%</span><span class="n">timeit</span> <span class="n">add_5_unfaithful</span><span class="p">(</span><span class="mi">1</span><span class="p">)</span>  
-<span class="go">6.24 µs ± 68.9 ns per loop (mean ± std. dev. of 7 runs, 100,000 loops each)</span>
+<span class="gp">&gt;&gt;&gt; </span><span class="o">%</span><span class="n">timeit</span> <span class="n">add_5_uncacheable</span><span class="p">([</span><span class="mi">1</span><span class="p">])</span>  
+<span class="go">2.49 µs ± 31.1 ns per loop (mean ± std. dev. of 7 runs, 100,000 loops each)</span>
 </pre></div>
 </div>
 <p>Plum implements <code class="docutils literal notranslate"><span class="pre">is_faithful</span></code> and <code class="docutils literal notranslate"><span class="pre">is_cacheable</span></code>, which are functions that attempt to
@@ -560,6 +571,12 @@ establish whether a type is faithful or cacheable:</p>
 
 <span class="gp">&gt;&gt;&gt; </span><span class="n">is_cacheable</span><span class="p">(</span><span class="nb">type</span><span class="p">[</span><span class="nb">int</span><span class="p">])</span>
 <span class="go">True</span>
+
+<span class="gp">&gt;&gt;&gt; </span><span class="n">is_cacheable</span><span class="p">(</span><span class="n">Literal</span><span class="p">[</span><span class="mi">1</span><span class="p">])</span>
+<span class="go">True</span>
+
+<span class="gp">&gt;&gt;&gt; </span><span class="n">is_cacheable</span><span class="p">(</span><span class="nb">list</span><span class="p">[</span><span class="nb">int</span><span class="p">])</span>
+<span class="go">False</span>
 </pre></div>
 </div>
 <p>If you implement, e.g., a type with a custom <code class="docutils literal notranslate"><span class="pre">__instancecheck__</span></code>, then <code class="docutils literal notranslate"><span class="pre">is_faithful</span></code>
