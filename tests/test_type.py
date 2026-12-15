@@ -482,7 +482,8 @@ def test_cache_key():
     assert cache_key(int) != cache_key(str)
     # Values that are not classes share the key of their type. For `type[t]`, this is
     # only valid because nothing but a class can match it.
-    assert cache_key(list[int]) == cache_key(tuple[int])
+    if sys.version_info >= (3, 11):  # On 3.10, `isinstance(list[int], type)` is true.
+        assert cache_key(list[int]) == cache_key(tuple[int])
     assert not is_bearable(list[int], type[list])
 
 
