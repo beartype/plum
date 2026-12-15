@@ -606,6 +606,7 @@ class Function(NativeBase):
             tuple[function, type]: Method and return type.
         """
         __tracebackhide__ = True
+        methods: MethodList | None = None
         if isinstance(target, tuple) and not self._resolver.is_cacheable:
             verify_cache = self._verify_cache
             if verify_cache is None:
@@ -613,14 +614,14 @@ class Function(NativeBase):
             try:
                 methods = verify_cache[key]
             except KeyError:
-                if len(verify_cache) >= _VERIFY_CACHE_LIMIT:
-                    # The narrowed methods could not be cached, so narrowing would
-                    # cost more than it saves.
-                    return self.resolve_method(target)
-                verify_cache[key] = methods = MethodList(
-                    m for m in self._resolver.methods if m.signature.might_match(target)
-                )
-            return self.resolve_method(target, methods)
+                # Past the cap, the narrowed methods could not be cached, so narrowing
+                # would cost more than it saves.
+                if len(verify_cache) < _VERIFY_CACHE_LIMIT:
+                    verify_cache[key] = methods = MethodList(
+                        m
+                        for m in self._resolver.methods
+                        if m.signature.might_match(target)
+                    )
 
         # If `clear_cache` runs while the method is being resolved, the result may be
         # outdated and must not end up in the cache. Holding `self._lock` during
@@ -631,7 +632,7 @@ class Function(NativeBase):
         # takes `self._cache` before computing the key: afterwards, `cache` is either
         # still the live cache, or the old dictionary, which nothing reads any more, so
         # storing into it is harmless.
-        method, return_type = self.resolve_method(target)
+        method, return_type = self.resolve_method(target, methods)
 
         # An `async def` method returns a coroutine, so convert its awaited result
         # instead. The wrapper converts, so `return_type` becomes `Any`. Unwrap first,

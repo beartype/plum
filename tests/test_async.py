@@ -16,3 +16,16 @@ def test_async_return_conversion(dispatch):
         assert await f(1.0) == (1.0,)
 
     asyncio.run(run())
+
+
+def test_async_return_conversion_uncacheable(dispatch):
+    # `list[int]` is uncacheable, so dispatch takes the path that narrows the methods.
+    @dispatch
+    async def f(x: list[int]) -> tuple:
+        return x
+
+    async def run():
+        assert await f([1]) == (1,)
+        assert await f([1]) == (1,)  # Narrowed methods are cached.
+
+    asyncio.run(run())
