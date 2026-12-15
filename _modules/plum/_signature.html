@@ -424,8 +424,10 @@ document.write(`
     <span class="k">def</span><span class="w"> </span><span class="fm">__init__</span><span class="p">(</span>
         <span class="bp">self</span><span class="p">,</span>
         <span class="o">*</span><span class="n">types</span><span class="p">:</span> <span class="n">TypeHint</span><span class="p">,</span>
-        <span class="n">varargs</span><span class="p">:</span> <span class="n">TypeHint</span> <span class="o">|</span> <span class="n">_MissingType</span> <span class="o">=</span> <span class="n">_default_varargs</span><span class="p">,</span>
-        <span class="n">precedence</span><span class="p">:</span> <span class="nb">int</span> <span class="o">=</span> <span class="n">_default_precedence</span><span class="p">,</span>
+        <span class="c1"># Not `_default_varargs`/`_default_precedence`: built with `mypy` 1.18 or 1.19,</span>
+        <span class="c1"># the compiled module fails on import with a `KeyError` for those names.</span>
+        <span class="n">varargs</span><span class="p">:</span> <span class="n">TypeHint</span> <span class="o">|</span> <span class="n">_MissingType</span> <span class="o">=</span> <span class="n">Missing</span><span class="p">,</span>
+        <span class="n">precedence</span><span class="p">:</span> <span class="nb">int</span> <span class="o">=</span> <span class="mi">0</span><span class="p">,</span>
     <span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
 <span class="w">        </span><span class="sd">&quot;&quot;&quot;Instantiate a signature, which contains exactly the information necessary for</span>
 <span class="sd">        dispatch.</span>
