@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import functools
 import math
 from typing import Union
 
@@ -96,3 +97,16 @@ def test_extension_c(dispatch: plum.Dispatcher):
 
     assert f(1) == 1
     assert f(4.0) == 2
+
+
+def test_wrapped_string_hints(dispatch: plum.Dispatcher):
+    """String hints under a `functools.wraps` wrapper resolve."""
+
+    def inner(x: Number): ...
+
+    @dispatch
+    @functools.wraps(inner)
+    def f(*args, **kw_args):
+        return "number"
+
+    assert f(Number(1)) == "number"
