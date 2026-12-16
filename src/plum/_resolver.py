@@ -3,7 +3,7 @@ __all__ = ("AmbiguousLookupError", "NotFoundLookupError")
 import pydoc
 import sys
 import warnings
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Sequence
 from functools import wraps
 
 from rich.console import Console, ConsoleOptions
@@ -365,8 +365,8 @@ class Resolver:
                 Must be either a signature to be encompassed or a tuple of arguments.
 
         Returns:
-            :class:`.signature.Signature`: The most specific signature satisfying
-                `target`.
+            :class:`.method.Method`: The method whose signature most specifically
+                satisfies `target`.
         """
         if isinstance(target, tuple):
 
@@ -420,3 +420,64 @@ class Resolver:
                 raise AmbiguousLookupError(
                     self.function_name, target, MethodList(candidates)
                 )
+
+
+_MAX_ORDERED_METHODS = 10
+"""Largest number of methods :func:`resolution_order` attempts to order.
+
+Ordering takes a quadratic number of signature comparisons, which are not cheap, and
+a call that is never repeated should not pay for an order it will not use."""
+
+
+def resolution_order(methods: Sequence[Method], /) -> list[Method] | None:
+    """Order `methods` so that the first match is what `Resolver.resolve` selects.
+
+    The returned list `s` satisfies
+
+    1. `s[i].signature <= s[j].signature` for all `i < j`, and
+    2. if also `s[j].signature <= s[i].signature`, then `s[i]` was registered later.
+
+    Why this suffices: by 1, all signatures are comparable, so a matching method
+    either replaces the single candidate of `Resolver.resolve` or is dropped. It
+    replaces it if it is strictly more specific, or if the two are below each other,
+    since no two methods of a function are equal. The candidate is therefore never
+    ambiguous and precedence never comes into it, and by 1 and 2 the survivor is
+    the first method in `s` that matches.
+
+    Both conditions are checked rather than assumed, since `<=` need not be
+    transitive and comparing two signatures can fail.
+
+    Args:
+        methods (sequence[:class:`.method.Method`]): Methods, in registration order.
+
+    Returns:
+        list[:class:`.method.Method`] or None: The methods in resolution order, or
+            `None` if there is no such order.
+    """
+    n = len(methods)
+    if n > _MAX_ORDERED_METHODS:
+        return None
+    signatures = [m.signature for m in methods]
+    # `le[i][j]` is whether `signatures[i]` is at least as specific as
+    # `signatures[j]`. Computing it once keeps this to `n * (n - 1)` comparisons,
+    # which is the expensive part.
+    try:
+        le = [
+            [i == j or bool(s <= t) for j, t in enumerate(signatures)]
+            for i, s in enumerate(signatures)
+        ]
+    except Exception:
+        # `beartype` cannot always compare two hints. `Resolver.resolve` compares
+        # only signatures that both match, so it might never compare this pair.
+        return None
+
+    # A more specific method is at least as specific as more methods. The sort is
+    # stable, so listing later registrations first breaks ties as 2 asks.
+    order = sorted(range(n - 1, -1, -1), key=lambda i: -sum(le[i]))
+
+    for position, i in enumerate(order):
+        for j in order[position + 1 :]:
+            if not le[i][j] or (le[j][i] and i < j):
+                return None
+
+    return [methods[i] for i in order]
