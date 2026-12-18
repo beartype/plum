@@ -34,7 +34,7 @@ It falls back to the base class, following the method resolution order (MRO), on
 none of them match.
 
 ```python
-from numbers import Real as RealNumber
+import numbers
 
 from plum import dispatch
 
@@ -51,12 +51,12 @@ class Scaler:
 
 class RealScaler(Scaler):
     @dispatch
-    def scale(self, value: RealNumber):
+    def scale(self, value: numbers.Real):
         return value * 3
 ```
 
-The `RealNumber` method of the subclass handles integers, even though the base class has
-a more specific `int` method.
+The `numbers.Real` method of the subclass handles integers, even though the base class
+has a more specific `int` method.
 A complex number falls back to the base class.
 
 ```python
