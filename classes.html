@@ -439,7 +439,7 @@ document.write(`
 Plum first tries the methods defined in the subclass.
 It falls back to the base class, following the method resolution order (MRO), only when
 none of them match.</p>
-<div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="kn">from</span><span class="w"> </span><span class="nn">numbers</span><span class="w"> </span><span class="kn">import</span> <span class="n">Real</span> <span class="k">as</span> <span class="n">RealNumber</span>
+<div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="kn">import</span><span class="w"> </span><span class="nn">numbers</span>
 
 <span class="kn">from</span><span class="w"> </span><span class="nn">plum</span><span class="w"> </span><span class="kn">import</span> <span class="n">dispatch</span>
 
@@ -456,12 +456,12 @@ none of them match.</p>
 
 <span class="k">class</span><span class="w"> </span><span class="nc">RealScaler</span><span class="p">(</span><span class="n">Scaler</span><span class="p">):</span>
     <span class="nd">@dispatch</span>
-    <span class="k">def</span><span class="w"> </span><span class="nf">scale</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">value</span><span class="p">:</span> <span class="n">RealNumber</span><span class="p">):</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">scale</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">value</span><span class="p">:</span> <span class="n">numbers</span><span class="o">.</span><span class="n">Real</span><span class="p">):</span>
         <span class="k">return</span> <span class="n">value</span> <span class="o">*</span> <span class="mi">3</span>
 </pre></div>
 </div>
-<p>The <code class="docutils literal notranslate"><span class="pre">RealNumber</span></code> method of the subclass handles integers, even though the base class has
-a more specific <code class="docutils literal notranslate"><span class="pre">int</span></code> method.
+<p>The <code class="docutils literal notranslate"><span class="pre">numbers.Real</span></code> method of the subclass handles integers, even though the base class
+has a more specific <code class="docutils literal notranslate"><span class="pre">int</span></code> method.
 A complex number falls back to the base class.</p>
 <div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="gp">&gt;&gt;&gt; </span><span class="n">Scaler</span><span class="p">()</span><span class="o">.</span><span class="n">scale</span><span class="p">(</span><span class="mi">2</span><span class="p">)</span>
 <span class="go">4</span>
