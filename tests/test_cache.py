@@ -508,3 +508,235 @@ def test_cache_literal_limit(dispatch: plum.Dispatcher):
     assert f(Tag("ready")) == "ready"
     assert f("ready") == "ready"
     assert len(f._cache) == n + 2
+
+
+def test_verify_cache_narrows_the_methods_considered(dispatch):
+    """Test that the verify cache holds only the methods that could match."""
+
+    @dispatch
+    def f(x: list[int]):
+        return "list[int]"
+
+    @dispatch
+    def f(x: list[str]):
+        return "list[str]"
+
+    @dispatch
+    def f(x: int):
+        return "int"
+
+    assert f([1]) == "list[int]"
+    assert f(["a"]) == "list[str]"
+    assert f(1) == "int"
+
+    # Uncacheable, so no method is memoised.
+    assert len(f._cache) == 0
+    # But the methods that could possibly match are, bucketed by bare types.
+    assert set(f._verify_cache) == {(list,), (int,)}
+    # A `list` argument can never match `int`, and vice versa.
+    assert len(f._verify_cache[(list,)]) == 2
+    assert len(f._verify_cache[(int,)]) == 1
+
+
+def test_verify_cache_clearing(dispatch: plum.Dispatcher):
+    """Test that registering a method and clearing the cache clear the verify cache."""
+
+    @dispatch
+    def f(x: list[int]):
+        return "list[int]"
+
+    assert f([1]) == "list[int]"
+
+    @dispatch
+    def f(x: list[str]):
+        return "list[str]"
+
+    # The new method must be considered for `list` arguments.
+    assert f(["a"]) == "list[str]"
+
+    dispatch.clear_cache()
+    assert f._verify_cache is None
+    assert f([1]) == "list[int]"
+    plum.clear_all_cache()
+    assert f._verify_cache is None
+
+
+def test_verify_cache_preserves_ambiguity_and_precedence(dispatch):
+    """Test that narrowing preserves ambiguity and its resolution by precedence."""
+
+    @dispatch
+    def f(x: list[int], y: object):
+        return 1
+
+    @dispatch
+    def f(x: object, y: list[int]):
+        return 2
+
+    @dispatch(precedence=1)
+    def g(x: list[int], y: object):
+        return 1
+
+    @dispatch
+    def g(x: object, y: list[int]):
+        return 2
+
+    with pytest.raises(plum.AmbiguousLookupError):
+        f([1], [1])
+    assert g([1], [1]) == 1
+
+
+def test_verify_cache_preserves_not_found(dispatch):
+    """Test that a lookup error lists all methods, not only the narrowed ones."""
+
+    @dispatch
+    def f(x: list[int]):
+        return 1
+
+    @dispatch
+    def f(x: tuple[int, ...]):
+        return 2
+
+    with pytest.raises(plum.NotFoundLookupError) as e:
+        f(["a"])
+    assert len(e.value.methods) == 2
+
+
+def test_verify_cache_handles_varargs_and_arities(dispatch):
+    """Test that narrowing respects arities and varargs."""
+
+    @dispatch
+    def f(x: int, *xs: list[int]):
+        return "varargs"
+
+    @dispatch
+    def f(x: int):
+        return "one"
+
+    @dispatch
+    def f(x: int, y: int):
+        return "two"
+
+    assert f(1) == "one"
+    assert f(1, 2) == "two"
+    assert f(1, [1]) == "varargs"
+    assert f(1, [1], [2]) == "varargs"
+
+
+class _PropertyLiar:
+    """Claims to be a `list` through a `__class__` property if `pretend`."""
+
+    def __init__(self, pretend):
+        self.pretend = pretend
+
+    @property
+    def __class__(self):  # noqa: PLW3201
+        return list if self.pretend else _PropertyLiar
+
+    def __len__(self):
+        return 1
+
+    def __getitem__(self, i):
+        return 1
+
+
+class _GetattributeLiar:
+    """Claims to be a `list` through `__getattribute__` if `pretend`."""
+
+    def __init__(self, pretend):
+        self.pretend = pretend
+
+    def __getattribute__(self, name):
+        if name == "__class__" and object.__getattribute__(self, "pretend"):
+            return list
+        return object.__getattribute__(self, name)
+
+    def __len__(self):
+        return 1
+
+    def __getitem__(self, i):
+        return 1
+
+
+@pytest.mark.parametrize("liar", [_PropertyLiar, _GetattributeLiar])
+@pytest.mark.parametrize("hint", [list, list[int]])
+def test_verify_cache_ignores_class_liars(dispatch, liar, hint):
+    """Test that the verify cache does not depend on what `__class__` returns."""
+
+    @dispatch
+    def f(x: hint):
+        return "list"
+
+    @dispatch
+    def f(x: dict[str, int]):  # Makes `f` uncacheable.
+        return "dict"
+
+    @dispatch
+    def f(x: object):
+        return "object"
+
+    # Same runtime type, but only the second claims to be a `list`.
+    assert f(liar(False)) == "object"
+    assert f(liar(True)) == "list"
+
+
+def test_verify_cache_weakref_proxies(dispatch):
+    """Test that the verify cache does not narrow on the type of a weak proxy.
+
+    All proxies have the same type, but `isinstance` sees the class of the referent.
+    """
+    import weakref
+
+    class A:
+        pass
+
+    class B:
+        pass
+
+    @dispatch
+    def f(x: A):
+        return "A"
+
+    @dispatch
+    def f(x: B):
+        return "B"
+
+    @dispatch
+    def f(x: list[int]):  # Makes `f` uncacheable.
+        return "list[int]"
+
+    a, b = A(), B()
+    pa, pb = weakref.proxy(a), weakref.proxy(b)
+    assert (f(pa), f(pb), f(pa), f(pb)) == ("A", "B", "A", "B")
+
+
+def test_verify_cache_is_bounded(dispatch):
+    """Test that the verify cache stops growing at the cap, with dispatch unchanged."""
+    from plum._function import _VERIFY_CACHE_LIMIT
+
+    @dispatch
+    def f(x: list[int], y: object):
+        return "list[int]"
+
+    @dispatch
+    def f(x: object, y: object):
+        return "object"
+
+    # More distinct type pairs than the cap allows.
+    values = [type(f"B{i}", (), {})() for i in range(_VERIFY_CACHE_LIMIT + 50)]
+    for v in values:
+        assert f(v, 1) == "object"
+
+    assert len(f._verify_cache) == _VERIFY_CACHE_LIMIT
+
+    assert f([1], 1) == "list[int]"
+
+
+def test_verify_cache_is_not_allocated_for_cacheable_functions(dispatch):
+    """Test that a cacheable function does not allocate a verify cache."""
+
+    @dispatch
+    def f(x: int):
+        return "int"
+
+    assert f(1) == "int"
+    assert f._verify_cache is None
