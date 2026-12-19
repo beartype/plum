@@ -726,12 +726,17 @@ document.write(`
 <span class="k">def</span><span class="w"> </span><span class="nf">resolve_pep563</span><span class="p">(</span><span class="n">f</span><span class="p">:</span> <span class="n">Callable</span><span class="p">[</span><span class="o">...</span><span class="p">,</span> <span class="n">Any</span><span class="p">],</span> <span class="o">/</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
 <span class="w">    </span><span class="sd">&quot;&quot;&quot;Utility function to resolve PEP563-style annotations and make editable.</span>
 
-<span class="sd">    This function mutates `f`.</span>
+<span class="sd">    This function mutates `f`, or the function it wraps.</span>
 
 <span class="sd">    Args:</span>
 <span class="sd">        f (Callable): Function whose annotations should be resolved.</span>
 <span class="sd">    &quot;&quot;&quot;</span>
-    <span class="k">if</span> <span class="nb">hasattr</span><span class="p">(</span><span class="n">f</span><span class="p">,</span> <span class="s2">&quot;__annotations__&quot;</span><span class="p">):</span>
+    <span class="c1"># Get the function whose annotations `inspect.signature` reads. For a wrapper, this</span>
+    <span class="c1"># is the wrapped function, unless the wrapper has a `__signature__`.</span>
+    <span class="n">f</span> <span class="o">=</span> <span class="n">inspect</span><span class="o">.</span><span class="n">unwrap</span><span class="p">(</span><span class="n">f</span><span class="p">,</span> <span class="n">stop</span><span class="o">=</span><span class="k">lambda</span> <span class="n">g</span><span class="p">:</span> <span class="nb">hasattr</span><span class="p">(</span><span class="n">g</span><span class="p">,</span> <span class="s2">&quot;__signature__&quot;</span><span class="p">))</span>
+
+    <span class="c1"># Resolve its annotations. `beartype` can only do this for a function.</span>
+    <span class="k">if</span> <span class="n">inspect</span><span class="o">.</span><span class="n">isroutine</span><span class="p">(</span><span class="n">f</span><span class="p">)</span> <span class="ow">and</span> <span class="nb">hasattr</span><span class="p">(</span><span class="n">f</span><span class="p">,</span> <span class="s2">&quot;__annotations__&quot;</span><span class="p">):</span>
         <span class="n">beartype_resolve_pep563</span><span class="p">(</span><span class="n">f</span><span class="p">)</span>  <span class="c1"># This mutates `f`.</span>
         <span class="c1"># Override the `__annotations__` attribute, since `resolve_pep563` modifies</span>
         <span class="c1"># `f` too.</span>
