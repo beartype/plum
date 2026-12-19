@@ -359,13 +359,12 @@ def resolve_pep563(f: Callable[..., Any], /) -> None:
     Args:
         f (Callable): Function whose annotations should be resolved.
     """
-    # `inspect.signature` reads the function a wrapper wraps, unless the wrapper has a
-    # `__signature__`. From Python 3.14, that function no longer shares its
-    # `__annotations__` with the wrapper.
-    wrapped = inspect.unwrap(f, stop=lambda g: hasattr(g, "__signature__"))
-    if inspect.isroutine(wrapped):
-        f = wrapped
-    if hasattr(f, "__annotations__"):
+    # Get the function whose annotations `inspect.signature` reads. For a wrapper, this
+    # is the wrapped function, unless the wrapper has a `__signature__`.
+    f = inspect.unwrap(f, stop=lambda g: hasattr(g, "__signature__"))
+
+    # Resolve its annotations. `beartype` can only do this for a function.
+    if inspect.isroutine(f) and hasattr(f, "__annotations__"):
         beartype_resolve_pep563(f)  # This mutates `f`.
         # Override the `__annotations__` attribute, since `resolve_pep563` modifies
         # `f` too.

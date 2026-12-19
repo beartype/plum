@@ -100,13 +100,11 @@ def test_extension_c(dispatch: plum.Dispatcher):
 
 
 def test_wrapped_string_hints(dispatch: plum.Dispatcher):
-    """String hints under a `functools.wraps` wrapper resolve."""
-
-    def inner(x: Number): ...
+    """Test that the string annotations of a wrapped function are resolved."""
 
     @dispatch
-    @functools.wraps(inner)
-    def f(*args, **kw_args):
+    @functools.lru_cache
+    def f(x: Number):
         return "number"
 
     assert f(Number(1)) == "number"
