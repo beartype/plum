@@ -354,12 +354,17 @@ def inspect_signature(f: Callable[..., Any], /) -> inspect.Signature:
 def resolve_pep563(f: Callable[..., Any], /) -> None:
     """Utility function to resolve PEP563-style annotations and make editable.
 
-    This function mutates `f`.
+    This function mutates `f`, or the function it wraps.
 
     Args:
         f (Callable): Function whose annotations should be resolved.
     """
-    if hasattr(f, "__annotations__"):
+    # Get the function whose annotations `inspect.signature` reads. For a wrapper, this
+    # is the wrapped function, unless the wrapper has a `__signature__`.
+    f = inspect.unwrap(f, stop=lambda g: hasattr(g, "__signature__"))
+
+    # Resolve its annotations. `beartype` can only do this for a function.
+    if inspect.isroutine(f) and hasattr(f, "__annotations__"):
         beartype_resolve_pep563(f)  # This mutates `f`.
         # Override the `__annotations__` attribute, since `resolve_pep563` modifies
         # `f` too.
