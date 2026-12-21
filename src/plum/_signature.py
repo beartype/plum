@@ -4,6 +4,8 @@ __all__ = ("Signature", "append_default_args", "inspect_signature")
 
 import inspect
 import operator
+import threading
+import weakref
 from collections.abc import Callable, Iterable
 from copy import copy
 from typing import Any, ClassVar, get_type_hints
@@ -351,6 +353,26 @@ def inspect_signature(f: Callable[..., Any], /) -> inspect.Signature:
     return inspect.signature(f)
 
 
+# `resolve_pep563` rewrites the `__annotations__` of an implementation that several
+# `Function`s can share, and each `Function` only holds its own lock (#364). Lock per
+# implementation, not globally: resolving evaluates annotations, which can call a
+# `Function` that another thread is resolving.
+_RESOLVE_LOCKS: "weakref.WeakKeyDictionary[Any, threading.RLock]" = (
+    weakref.WeakKeyDictionary()
+)
+_RESOLVE_LOCKS_GUARD = threading.Lock()
+
+
+def _resolve_lock(f: Callable[..., Any], /) -> threading.RLock:
+    """Get the lock for resolving the annotations of `f`."""
+    f = getattr(f, "__func__", f)  # Every bound method of `f` shares one lock.
+    try:
+        with _RESOLVE_LOCKS_GUARD:
+            return _RESOLVE_LOCKS.setdefault(f, threading.RLock())
+    except TypeError:  # Not weak-referenceable: do not lock.
+        return threading.RLock()
+
+
 def resolve_pep563(f: Callable[..., Any], /) -> None:
     """Utility function to resolve PEP563-style annotations and make editable.
 
@@ -365,11 +387,12 @@ def resolve_pep563(f: Callable[..., Any], /) -> None:
 
     # Resolve its annotations. `beartype` can only do this for a function.
     if inspect.isroutine(f) and hasattr(f, "__annotations__"):
-        beartype_resolve_pep563(f)  # This mutates `f`.
-        # Override the `__annotations__` attribute, since `resolve_pep563` modifies
-        # `f` too.
-        for k, v in get_type_hints(f, include_extras=True).items():
-            f.__annotations__[k] = v
+        with _resolve_lock(f):
+            beartype_resolve_pep563(f)  # This mutates `f`.
+            # Override the `__annotations__` attribute, since `resolve_pep563` modifies
+            # `f` too.
+            for k, v in get_type_hints(f, include_extras=True).items():
+                f.__annotations__[k] = v
 
 
 def _extract_signature(

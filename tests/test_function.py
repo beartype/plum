@@ -718,6 +718,44 @@ def test_resolve_pending_registrations_is_thread_safe():
 
 
 @pytest.mark.incompatible_with_mypyc
+def test_shared_implementation_is_not_resolved_concurrently(monkeypatch):
+    """Two `Function`s sharing an implementation do not resolve it together (#364)."""
+    resolve = plum._signature.beartype_resolve_pep563
+    guard = threading.Lock()
+    running = set()
+    overlaps = []
+
+    def watched(f):
+        with guard:
+            if f in running:
+                overlaps.append(f)
+            running.add(f)
+        time.sleep(0.05)  # Widen the window, so that the overlap is certain.
+        resolve(f)
+        with guard:
+            running.discard(f)
+
+    monkeypatch.setattr(plum._signature, "beartype_resolve_pep563", watched)
+
+    def shared(x: "int"): ...
+
+    dispatch = plum.Dispatcher()
+
+    @dispatch
+    def f(x: str): ...
+
+    @dispatch
+    def g(x: str): ...
+
+    f.dispatch(shared)
+    g.dispatch(shared)
+
+    with ThreadPoolExecutor(2) as pool:
+        list(pool.map(lambda function: function(1), [f, g]))
+    assert overlaps == []
+
+
+@pytest.mark.incompatible_with_mypyc
 def test_method_replaced_during_resolution_is_not_cached(monkeypatch, dispatch):
     """Test that a method replaced while a call is resolving it is not cached.
 
