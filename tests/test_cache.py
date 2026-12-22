@@ -1,4 +1,5 @@
 import sys
+import warnings
 from typing import Literal
 
 import pytest
@@ -174,6 +175,59 @@ def test_cache_clearing(dispatch: plum.Dispatcher):
     assert f(1) == 1
     assert len(f._cache) == 1
     assert len(f._resolver) == 2
+
+
+def test_cache_clearing_preserves_pending_redefinition(dispatch: plum.Dispatcher):
+    @dispatch
+    def f(x: int):
+        return "old"
+
+    @dispatch
+    def f(x: str):
+        return "other"
+
+    assert f(1) == "old"
+
+    @dispatch
+    def f(x: int):
+        return "new"
+
+    # Clear before the next call resolves the redefinition.
+    f.clear_cache()
+    assert f(1) == "new"
+    assert f.invoke(int)(2) == "new"
+    assert f("x") == "other"
+
+
+def test_cache_clearing_during_redefinition(monkeypatch):
+    dispatch = plum.Dispatcher(warn_redefinition=True)
+
+    @dispatch
+    def f(x: int):
+        return "old"
+
+    assert f(1) == "old"
+
+    @dispatch
+    def f(x: int):
+        return "new"
+
+    # A warning handler can clear the cache while the new method is registering.
+    cleared = False
+
+    def clear_once(*args, **kwargs):
+        nonlocal cleared
+        if not cleared:
+            cleared = True
+            f.clear_cache()
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("always")
+        monkeypatch.setattr(warnings, "showwarning", clear_once)
+        assert f(1) == "new"
+        assert cleared
+        f.clear_cache()
+        assert f(1) == "new"
 
 
 def test_cache_unfaithful(dispatch: plum.Dispatcher):
