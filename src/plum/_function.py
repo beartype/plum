@@ -99,6 +99,24 @@ class _InvokedMethod(NativeBase):
         return _convert(self._method(*args, **kw), self._return_type)
 
 
+def _classes_are_types(values: tuple[object, ...], /) -> bool:
+    """Check whether `v.__class__ is type(v)` for all values `v`.
+
+    This is a loop rather than `all` over a generator, because it runs on every call
+    that uses the might-match cache, and the generator would take most of the time.
+
+    Args:
+        values (tuple[object, ...]): Values.
+
+    Returns:
+        bool: Whether the class of every value is its type.
+    """
+    for v in values:  # noqa: SIM110
+        if v.__class__ is not type(v):
+            return False
+    return True
+
+
 class _DocDescriptor:
     """Serve `__doc__`: `_class_doc` on class access, `_compute_doc()` on instances.
 
@@ -625,7 +643,7 @@ class Function(NativeBase):
             and cache is self._cache
             # The cache key uses `type(v)`, but matching uses `v.__class__`, which a
             # value can fake. Values that do are resolved over all methods.
-            and all(v.__class__ is type(v) for v in target)
+            and _classes_are_types(target)
         ):
             try:
                 methods = might_match_cache[key]
