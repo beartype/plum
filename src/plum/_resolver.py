@@ -244,7 +244,8 @@ class Resolver:
         methods (list[:class:`.method.Method`]): Registered methods.
         is_faithful (bool): Whether all methods are faithful or not.
         is_cacheable (bool): Whether all methods are cacheable or not.
-        literals (frozenset): All `Literal` values in the methods.
+        literals (frozenset): All `Literal` values in the cacheable generalisations of
+            the signatures of the methods.
         cache_key (Callable[[object], object]): Function that computes the cache key of
             an argument.
         warn_redefinition (bool): Throw a warning whenever a method is redefined.
@@ -345,11 +346,15 @@ class Resolver:
         # Use a double negation for slightly better performance.
         self.is_faithful = not any(not s.signature.is_faithful for s in self.methods)
         self.is_cacheable = all(s.signature.is_cacheable for s in self.methods)
-        self.literals = frozenset().union(*(s.signature.literals for s in self.methods))
         # Bind the function that computes the cache key of an argument now, so dispatch
-        # need not check the flags on every call. `type` suffices if the resolver is
-        # faithful, and is unused if it is not cacheable.
-        if self.is_faithful or not self.is_cacheable:
+        # need not check the flags on every call. Compute it for the cacheable
+        # generalisations of the signatures, so that it also decides which methods
+        # an argument can be ruled out for. See `Function._resolve_miss`. If the
+        # resolver is cacheable, these are the signatures themselves. `type` suffices
+        # if the generalisations are all faithful.
+        general = [m.signature.cacheable_generalisation for m in self.methods]
+        self.literals = frozenset().union(*(s.literals for s in general))
+        if all(s.is_faithful for s in general):
             self.cache_key = type
         else:
             self.cache_key = _literal_key(self.literals)

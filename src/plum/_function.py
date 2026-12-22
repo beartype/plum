@@ -31,13 +31,12 @@ Such a function keys an instance of a subclass of `int`, `str` or `bytes` by ide
 so a new entry could be added for every call. When the limit is reached, the cache is
 emptied."""
 
-_VERIFY_CACHE_LIMIT = 4096
-"""int: Maximum number of entries in the verify cache of a function.
+_MIGHT_MATCH_CACHE_LIMIT = 4096
+"""int: Maximum number of entries in the might-match cache of a function.
 
-The verify cache maps the runtime types of the arguments to the methods that are left
-to verify with `Signature.match`. It can grow with the product of the numbers of types
-passed for each argument. Once it is full, runtime types that are not in it are resolved
-over all methods."""
+The might-match cache maps the cache keys of arguments to the methods that are not
+ruled out for them. It can grow with the product of the numbers of keys passed for each
+argument. When the limit is reached, the cache is emptied."""
 
 # Annotated (not left to inference as `None`) so a `mypyc`-compiled `_function` accepts
 # the external assignment `plum._function._promised_convert = convert` in `_promotion`.
@@ -174,7 +173,7 @@ class Function(NativeBase):
     # Instance attributes are declared so `Function` can be a `mypyc` native class.
     _f: Callable[..., Any]
     _cache: dict[tuple[TypeHint, ...], tuple[Callable[..., Any], TypeHint]]
-    _verify_cache: dict[tuple[TypeHint, ...], MethodList] | None
+    _might_match_cache: dict[tuple[object, ...], MethodList] | None
     _doc: str
     _owner_name: str | None
     _owner: type | None
@@ -201,10 +200,10 @@ class Function(NativeBase):
         # `__call__`, where each element is `self._resolver.cache_key(arg)`, or from
         # `invoke`, where each element is a `TypeHint`.
         self._cache = {}
-        # For an uncacheable resolver, the methods that arguments of given runtime types
-        # could match. See `_resolve_miss`. `None` until first needed, since most
-        # functions are cacheable and never use it.
-        self._verify_cache = None
+        # For an uncacheable resolver, the methods that are not ruled out for arguments
+        # with given cache keys. See `_resolve_miss`. `None` while the resolver is
+        # cacheable, since such a function never uses it.
+        self._might_match_cache = None
 
         # Guards the lazy resolution of pending registrations, which mutates each
         # registered function's `__annotations__` in place (via beartype's
@@ -378,7 +377,10 @@ class Function(NativeBase):
             # still resolving a method must not store its result in the live cache. See
             # `_resolve_miss` for why.
             self._cache = {}
-            self._verify_cache = None
+            # Make a new dictionary rather than one on first use in `_resolve_miss`: a
+            # call that computed its key before this point must not be able to make its
+            # dictionary the live one. See `_resolve_miss`.
+            self._might_match_cache = None if self._resolver.is_cacheable else {}
 
             if reregister:
                 # Add all resolved to pending.
@@ -590,12 +592,14 @@ class Function(NativeBase):
     ) -> tuple[Callable[..., Any], TypeHint]:
         """Resolve `target` after `key` missed the method cache `cache`.
 
-        If the resolver is uncacheable, the method cannot be cached. Instead, the
-        methods that arguments of these runtime types could match are cached under
-        `key`, and resolution considers only those. They include every method that
-        matches, so the result, or the error, is the same as when considering all
-        methods. A `Signature` from `invoke` has no runtime types to narrow on, so it is
-        resolved over all methods.
+        If the resolver is uncacheable, the methods that cannot match arguments with
+        this key are ruled out, and the methods that are left are cached under `key` in
+        the might-match cache. Resolution considers only those. They include every
+        method that matches, so the result, or the error, is the same as when
+        considering all methods. If the methods that are left are all cacheable, the
+        method itself is cached instead, as for a cacheable resolver. A `Signature` from
+        `invoke` has no values to rule methods out with, so it is resolved over all
+        methods.
 
         Args:
             target (tuple or :class:`.signature.Signature`): Arguments, or a signature
@@ -607,28 +611,41 @@ class Function(NativeBase):
             tuple[function, type]: Method and return type.
         """
         __tracebackhide__ = True
+        resolver = self._resolver
+        cacheable = resolver.is_cacheable
         methods: MethodList | None = None
-        if isinstance(target, tuple) and not self._resolver.is_cacheable:
-            # The cache key of an uncacheable resolver is `type`, so `key` holds the
-            # runtime types of the arguments, which is all that `might_match` uses.
-            # This runs without `self._lock`, like the method cache below. A
-            # registration updates the methods before `clear_cache` drops the verify
-            # cache, so methods narrowed from an outdated list can only end up in a
-            # verify cache that nothing reads any more.
-            verify_cache = self._verify_cache
-            if verify_cache is None:
-                verify_cache = self._verify_cache = {}
+        might_match_cache = self._might_match_cache
+        if (
+            not cacheable
+            and isinstance(target, tuple)
+            and might_match_cache is not None
+            # `key` was computed before `cache` was taken. If `cache` is still the live
+            # method cache, then `clear_cache` has not run since, so `key`,
+            # `resolver` and `might_match_cache` belong together.
+            and cache is self._cache
+            # The cache key uses `type(v)`, but matching uses `v.__class__`, which a
+            # value can fake. Values that do are resolved over all methods.
+            and all(v.__class__ is type(v) for v in target)
+        ):
             try:
-                methods = verify_cache[key]
+                methods = might_match_cache[key]
             except KeyError:
-                # Past the cap, the narrowed methods could not be cached, so narrowing
-                # would cost more than it saves.
-                if len(verify_cache) < _VERIFY_CACHE_LIMIT:
-                    verify_cache[key] = methods = MethodList(
-                        m
-                        for m in self._resolver.methods
-                        if m.signature.might_match(target)
-                    )
+                # Rule out the methods whose cacheable generalisation does not match.
+                # Those match at least the values that the methods match, and whether
+                # they match depends only on `key`, so the same methods are ruled out
+                # for every argument with this key.
+                methods = MethodList(
+                    m
+                    for m in resolver.methods
+                    if m.signature.cacheable_generalisation.match(target)
+                )
+                # If the methods that are left are all cacheable, then `key` decides
+                # which of them match, so the method itself can be cached.
+                cacheable = all(m.signature.is_cacheable for m in methods)
+                if not cacheable:
+                    if len(might_match_cache) >= _MIGHT_MATCH_CACHE_LIMIT:
+                        might_match_cache.clear()
+                    might_match_cache[key] = methods
 
         # If `clear_cache` runs while the method is being resolved, the result may be
         # outdated and must not end up in the cache. Holding `self._lock` during
@@ -649,8 +666,7 @@ class Function(NativeBase):
             method = _async_return_conversion(method, return_type, _convert)
             return_type = Any
 
-        resolver = self._resolver
-        if resolver.is_cacheable:
+        if cacheable:
             # Empty a full cache rather than stop caching, so that arguments that are
             # first seen later are still cached.
             if resolver.literals and len(cache) >= _LITERAL_CACHE_LIMIT:

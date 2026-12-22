@@ -185,10 +185,11 @@ def test_cache_unfaithful(dispatch: plum.Dispatcher):
     def f(x: list[int]):
         return 2
 
-    # Since `f` is not cacheable, no cache should be accumulated.
+    # `f` is not cacheable, but for `1` the method on `list[int]` is ruled out, so the
+    # method for `int` is cached. For `[1]`, it is not.
     assert f(1) == 1
     assert f([1]) == 2
-    assert len(f._cache) == 0
+    assert list(f._cache) == [(int,)]
 
 
 def test_cache_empty_tuple(dispatch: plum.Dispatcher):
@@ -510,8 +511,9 @@ def test_cache_literal_limit(dispatch: plum.Dispatcher):
     assert len(f._cache) == n + 2
 
 
-def test_verify_cache_narrows_the_methods_considered(dispatch):
-    """Test that the verify cache holds only the methods that could match."""
+def test_might_match_cache_rules_out_methods(dispatch):
+    """Test that the might-match cache holds only the methods that are not ruled out,
+    and that the method is cached if they are all cacheable."""
 
     @dispatch
     def f(x: list[int]):
@@ -529,17 +531,47 @@ def test_verify_cache_narrows_the_methods_considered(dispatch):
     assert f(["a"]) == "list[str]"
     assert f(1) == "int"
 
-    # Uncacheable, so no method is memoised.
-    assert len(f._cache) == 0
-    # But the methods that could possibly match are, bucketed by bare types.
-    assert set(f._verify_cache) == {(list,), (int,)}
-    # A `list` argument can never match `int`, and vice versa.
-    assert len(f._verify_cache[(list,)]) == 2
-    assert len(f._verify_cache[(int,)]) == 1
+    # A `list` cannot match `int`, so the methods on lists are left for it.
+    assert list(f._might_match_cache) == [(list,)]
+    assert len(f._might_match_cache[(list,)]) == 2
+    # An `int` can only match the method on `int`, which is cacheable, so that method
+    # is cached.
+    assert list(f._cache) == [(int,)]
 
 
-def test_verify_cache_clearing(dispatch: plum.Dispatcher):
-    """Test that registering a method and clearing the cache clear the verify cache."""
+def test_might_match_cache_literal_and_type(dispatch):
+    """Test that methods on `Literal` and `type[...]` are ruled out by value and by
+    class."""
+
+    @dispatch
+    def f(x: Literal[1]):
+        return "1"
+
+    @dispatch
+    def f(x: type[int]):
+        return "type[int]"
+
+    @dispatch
+    def f(x: list[int]):
+        return "list[int]"
+
+    @dispatch
+    def f(x: object):
+        return "object"
+
+    assert f(1) == "1"
+    assert f(2) == "object"
+    assert f(int) == "type[int]"
+    assert f(str) == "object"
+    assert f([1]) == "list[int]"
+    # Only a `list` can match the method on `list[int]`, so all others are cached.
+    assert len(f._cache) == 4
+    assert len(f._might_match_cache) == 1
+
+
+def test_might_match_cache_clearing(dispatch: plum.Dispatcher):
+    """Test that registering a method and clearing the cache clear the might-match
+    cache."""
 
     @dispatch
     def f(x: list[int]):
@@ -555,13 +587,13 @@ def test_verify_cache_clearing(dispatch: plum.Dispatcher):
     assert f(["a"]) == "list[str]"
 
     dispatch.clear_cache()
-    assert f._verify_cache is None
+    assert not f._might_match_cache
     assert f([1]) == "list[int]"
     plum.clear_all_cache()
-    assert f._verify_cache is None
+    assert not f._might_match_cache
 
 
-def test_verify_cache_preserves_ambiguity_and_precedence(dispatch):
+def test_might_match_cache_preserves_ambiguity_and_precedence(dispatch):
     """Test that narrowing preserves ambiguity and its resolution by precedence."""
 
     @dispatch
@@ -585,7 +617,7 @@ def test_verify_cache_preserves_ambiguity_and_precedence(dispatch):
     assert g([1], [1]) == 1
 
 
-def test_verify_cache_preserves_not_found(dispatch):
+def test_might_match_cache_preserves_not_found(dispatch):
     """Test that a lookup error lists all methods, not only the narrowed ones."""
 
     @dispatch
@@ -601,7 +633,7 @@ def test_verify_cache_preserves_not_found(dispatch):
     assert len(e.value.methods) == 2
 
 
-def test_verify_cache_handles_varargs_and_arities(dispatch):
+def test_might_match_cache_handles_varargs_and_arities(dispatch):
     """Test that narrowing respects arities and varargs."""
 
     @dispatch
@@ -659,8 +691,9 @@ class _GetattributeLiar:
 
 @pytest.mark.parametrize("liar", [_PropertyLiar, _GetattributeLiar])
 @pytest.mark.parametrize("hint", [list, list[int]])
-def test_verify_cache_ignores_class_liars(dispatch, liar, hint):
-    """Test that the verify cache does not depend on what `__class__` returns."""
+def test_might_match_cache_class_liars(dispatch, liar, hint):
+    """Test that a value whose `__class__` is not its type is resolved over all
+    methods."""
 
     @dispatch
     def f(x: hint):
@@ -674,13 +707,17 @@ def test_verify_cache_ignores_class_liars(dispatch, liar, hint):
     def f(x: object):
         return "object"
 
-    # Same runtime type, but only the second claims to be a `list`.
-    assert f(liar(False)) == "object"
+    # Same type, but only one claims to be a `list`.
     assert f(liar(True)) == "list"
+    assert f(liar(False)) == "object"
+    # For the second value, the method on `object` is cached under the type, so a
+    # value that claims to be a `list` now gets it too. A function whose methods are
+    # all cacheable works in the same way.
+    assert f(liar(True)) == "object"
 
 
-def test_verify_cache_weakref_proxies(dispatch):
-    """Test that the verify cache does not narrow on the type of a weak proxy.
+def test_might_match_cache_weakref_proxies(dispatch):
+    """Test that a weak proxy is resolved over all methods.
 
     All proxies have the same type, but `isinstance` sees the class of the referent.
     """
@@ -709,34 +746,33 @@ def test_verify_cache_weakref_proxies(dispatch):
     assert (f(pa), f(pb), f(pa), f(pb)) == ("A", "B", "A", "B")
 
 
-def test_verify_cache_is_bounded(dispatch):
-    """Test that the verify cache stops growing at the cap, with dispatch unchanged."""
-    from plum._function import _VERIFY_CACHE_LIMIT
+def test_might_match_cache_is_bounded(dispatch):
+    """Test that the might-match cache is emptied when it is full."""
+    from plum._function import _MIGHT_MATCH_CACHE_LIMIT
 
     @dispatch
-    def f(x: list[int], y: object):
+    def f(x: list[int]):
         return "list[int]"
 
     @dispatch
-    def f(x: object, y: object):
+    def f(x: object):
         return "object"
 
-    # More distinct type pairs than the cap allows.
-    values = [type(f"B{i}", (), {})() for i in range(_VERIFY_CACHE_LIMIT + 50)]
-    for v in values:
-        assert f(v, 1) == "object"
+    # The method on `list[int]` is left for every subclass of `list`, so each one adds
+    # an entry.
+    n = _MIGHT_MATCH_CACHE_LIMIT + 50
+    for i in range(n):
+        assert f(type(f"L{i}", (list,), {})(["a"])) == "object"
+    assert len(f._might_match_cache) == n - _MIGHT_MATCH_CACHE_LIMIT
+    assert f([1]) == "list[int]"
 
-    assert len(f._verify_cache) == _VERIFY_CACHE_LIMIT
 
-    assert f([1], 1) == "list[int]"
-
-
-def test_verify_cache_is_not_allocated_for_cacheable_functions(dispatch):
-    """Test that a cacheable function does not allocate a verify cache."""
+def test_might_match_cache_is_not_allocated_for_cacheable_functions(dispatch):
+    """Test that a cacheable function does not allocate a might-match cache."""
 
     @dispatch
     def f(x: int):
         return "int"
 
     assert f(1) == "int"
-    assert f._verify_cache is None
+    assert f._might_match_cache is None

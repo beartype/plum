@@ -133,8 +133,10 @@ A function that dispatches on `Literal` also keeps instances of subclasses of `i
 ```
 
 If every method of a function uses only cacheable types, then Plum caches which method the arguments match, and a repeated call is a single dictionary lookup.
-If any method uses an uncacheable type, then Plum cannot cache the method.
-It instead caches which methods arguments of the given types could match, and checks only those on every call.
+If a method uses an uncacheable type, such as `list[int]`, then Plum first rules out the methods that the arguments cannot match.
+To do this, it replaces every uncacheable type by a cacheable type that matches at least the same objects, for example `list[int]` by `list`.
+If the methods that are left use only cacheable types, then Plum caches the method as before.
+Otherwise, it caches the methods that are left and checks only those on every call.
 This is slower, but faster than checking every method.
 Both caches are cleared by `f.clear_cache()` and `plum.clear_all_cache()`.
 

@@ -4,11 +4,8 @@ __all__ = ("Signature", "append_default_args", "inspect_signature")
 
 import inspect
 import operator
-import weakref
 from collections.abc import Callable, Iterable
-from copy import copy
-from types import WrapperDescriptorType
-from typing import Annotated, Any, ClassVar, get_args, get_origin, get_type_hints
+from typing import Any, ClassVar, get_type_hints
 from typing_extensions import Self
 
 from rich.console import Console, ConsoleOptions
@@ -18,13 +15,12 @@ from beartype.peps import resolve_pep563 as beartype_resolve_pep563
 
 from ._bear import is_bearable
 from ._type import (
-    UNION_TYPES,
+    _cacheable_generalisation,
     _is_cacheable,
     _is_faithful,
     _literals,
     _type_hint_eq,
     _type_hint_le,
-    is_faithful,
     resolve_type_hint,
 )
 from ._util import (
@@ -35,75 +31,6 @@ from ._util import (
     wrap_lambda,
 )
 from .repr import repr_short, rich_repr
-
-_PROXY_TYPES: frozenset[type] = frozenset(
-    {weakref.ProxyType, weakref.CallableProxyType}
-)
-"""frozenset: Types whose instances report the class of another object as `__class__`
-from C, which the checks in `_class_is_honest` cannot see."""
-
-
-def _class_is_honest(t: type, /) -> bool:
-    """Check whether instances of `t` cannot fake their `__class__`.
-
-    `isinstance` consults `__class__`, which a class can override directly or through
-    `__getattribute__`. For instances of such a class, `isinstance` depends on the value
-    and not only on its type.
-
-    Args:
-        t (type): Type.
-
-    Returns:
-        bool: `True` if instances of `t` report `t` as their `__class__`.
-    """
-    return (
-        t not in _PROXY_TYPES
-        # A `__getattribute__` written in Python is a function, while one that comes
-        # from a C type is a slot wrapper. Of the C types, the proxies above are the
-        # ones known to fake `__class__`.
-        and isinstance(t.__getattribute__, WrapperDescriptorType)
-        # `object` defines the `__class__` descriptor that every class inherits, so
-        # only a definition further down the MRO is an override.
-        and all("__class__" not in vars(c) for c in t.__mro__ if c is not object)
-    )
-
-
-def _might_match_hint(v: object, t: TypeHint, /) -> bool:
-    """Check whether *any* object with the runtime type of `v` could match hint `t`.
-
-    See :meth:`Signature.might_match`.
-
-    Args:
-        v (object): Value.
-        t (:obj:`.TypeHint`): Type hint.
-
-    Returns:
-        bool: `False` only if no object with the runtime type of `v` matches `t`.
-    """
-    if is_faithful(t):
-        # A faithful hint matches on `type(v)` alone, unless `v` can fake `__class__`.
-        return not _class_is_honest(type(v)) or bool(is_bearable(v, t))
-
-    origin = get_origin(t)
-    if origin in UNION_TYPES:
-        # A union matches if one of its members matches. This must come before the
-        # check on the origin below: the origin of `int | None` is itself a faithful
-        # class, so that check would rule out every value.
-        return any(_might_match_hint(v, arg) for arg in get_args(t))
-    if origin is Annotated:
-        # The metadata of an `Annotated` can only reject further, so whether the
-        # underlying hint could match decides.
-        return _might_match_hint(v, get_args(t)[0])
-
-    # Otherwise, `type(v)` can only rule out a hint whose origin is a faithful class:
-    # whatever matches `list[int]` is a `list`. Use `issubclass` rather than
-    # `isinstance`, since the latter consults `v.__class__`.
-    return (
-        not isinstance(origin, type)
-        or not is_faithful(origin)
-        or not _class_is_honest(type(v))
-        or issubclass(type(v), origin)
-    )
 
 
 @rich_repr
@@ -127,6 +54,9 @@ class Signature(Comparable):
         is_faithful (bool): Whether this signature only uses faithful types.
         is_cacheable (bool): Whether this signature only uses cacheable types.
         literals (frozenset): All `Literal` values in the types.
+        cacheable_generalisation (:class:`Signature`): Cacheable signature that
+            matches at least the values that this signature matches. This signature
+            itself if it is cacheable.
     """
 
     _default_varargs: ClassVar = Missing
@@ -139,6 +69,7 @@ class Signature(Comparable):
         "is_faithful",
         "is_cacheable",
         "literals",
+        "cacheable_generalisation",
     )
 
     def __init__(
@@ -165,6 +96,19 @@ class Signature(Comparable):
         # A faithful signature is cacheable, so only look at the types again if not.
         self.is_cacheable = self.is_faithful or all(_is_cacheable(t) for t in resolved)
         self.literals: frozenset[object] = frozenset().union(*map(_literals, resolved))
+        self.cacheable_generalisation: Signature
+        if self.is_cacheable:
+            self.cacheable_generalisation = self
+        else:
+            general = [_cacheable_generalisation(t) for t in resolved]
+            if self.varargs is Missing:
+                self.cacheable_generalisation = Signature(
+                    *general, precedence=precedence
+                )
+            else:
+                self.cacheable_generalisation = Signature(
+                    *general[:-1], varargs=general[-1], precedence=precedence
+                )
 
     @staticmethod
     def from_callable(f: Callable[..., Any], precedence: int = 0) -> "Signature":
@@ -332,18 +276,6 @@ class Signature(Comparable):
         else:
             return False
 
-    def _takes(self, n: int, /) -> bool:
-        """Check whether the signature takes `n` arguments.
-
-        Args:
-            n (int): Number of arguments.
-
-        Returns:
-            bool: `True` if the signature takes `n` arguments and `False` otherwise.
-        """
-        # Exactly as many as `self.types`, or more if variable arguments cover them.
-        return len(self.types) == n or (len(self.types) < n and self.has_varargs)
-
     def match(self, values: tuple[object, ...], /) -> bool:
         """Check whether values match the signature.
 
@@ -353,33 +285,16 @@ class Signature(Comparable):
         Returns:
             bool: `True` if `values` match this signature and `False` otherwise.
         """
-        if not self._takes(len(values)):
+        # `values` must either be exactly many as `self.types`. If there are more
+        # `values`, then there must be variable arguments to cover the arguments.
+        if not (
+            len(self.types) == len(values)
+            or (len(self.types) < len(values) and self.has_varargs)
+        ):
             return False
         else:
             types = self.expand_varargs(len(values))
             return all(is_bearable(v, t) for v, t in zip(values, types, strict=True))
-
-    def might_match(self, values: tuple[object, ...], /) -> bool:
-        """Check whether *any* values with the runtime types of `values` could match.
-
-        Depends only on `tuple(map(type, values))`, and is `True` whenever :meth:`match`
-        is `True`.
-
-        Args:
-            values (tuple): Values.
-
-        Returns:
-            bool: `False` only if no values with these runtime types can match this
-                signature.
-        """
-        # Arity is settled by the number of values alone, so this is exact.
-        if not self._takes(len(values)):
-            return False
-
-        return all(
-            _might_match_hint(v, t)
-            for v, t in zip(values, self.expand_varargs(len(values)), strict=True)
-        )
 
     def compute_distance(self, values: tuple[object, ...], /) -> int:
         """For given values, computes the edit distance between these vales and this
@@ -558,15 +473,12 @@ def append_default_args(signature: Signature, f: Callable[..., Any]) -> list[Sig
         if p.kind == p.VAR_POSITIONAL:
             continue
 
-        signature_copy = copy(signatures[-1])
-
-        # As specified over, these additional signatures should never have variable
-        # arguments.
-        signature_copy.varargs = Missing
-
-        # Remove the last positional argument.
-        signature_copy.types = signature_copy.types[:-1]
-
-        signatures.append(signature_copy)
+        # Remove the last positional argument. As specified above, these additional
+        # signatures never have variable arguments. Build a new signature rather than
+        # change a copy, so that the attributes derived from the types are updated.
+        previous = signatures[-1]
+        signatures.append(
+            Signature(*previous.types[:-1], precedence=previous.precedence)
+        )
 
     return signatures

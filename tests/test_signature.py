@@ -12,6 +12,7 @@ from beartype.vale import Is
 
 import plum
 from plum import Signature as Sig
+from plum._type import _literal_key
 from plum._util import Missing
 
 
@@ -492,10 +493,10 @@ def test_signature_literals():
 
 
 # A grid of hints and values wide enough to exercise every branch of
-# `_might_match_hint`: faithful and unfaithful, subscripted and bare, unions,
+# `_cacheable_generalisation`: faithful and unfaithful, subscripted and bare, unions,
 # `Literal`, `Annotated`, and hints without an origin.
 
-_MIGHT_MATCH_HINTS = [
+_GENERALISATION_HINTS = [
     Any,
     int,
     str,
@@ -512,58 +513,82 @@ _MIGHT_MATCH_HINTS = [
     Literal["a"],
     int | list[int],
     Optional[list[str]],  # noqa: UP007, UP045
+    Literal[1] | list[int],
     Annotated[int, Is[lambda x: x > 0]],
     Annotated[list[int], Is[lambda x: len(x) > 0]],
 ]
 
-# Grouped by runtime type, since that is all `might_match` may depend on.
-_MIGHT_MATCH_VALUES = [
-    [1, 2, -1],
-    [1.0, 2.5],
-    ["a", "b"],
-    [True, False],
-    [None],
-    [[1], ["a"], [], [1, 2]],
-    [(1, 2), ()],
-    [{"a": 1}, {1: "a"}, {}],
-    [int, str],
-    [lambda x: x],
-    [object()],
+_GENERALISATION_VALUES = [
+    1,
+    2,
+    -1,
+    1.0,
+    2.5,
+    "a",
+    "b",
+    True,
+    False,
+    None,
+    [1],
+    ["a"],
+    [],
+    [1, 2],
+    (1, 2),
+    (),
+    {"a": 1},
+    {1: "a"},
+    {},
+    int,
+    str,
+    lambda x: x,
+    object(),
 ]
 
 
-@pytest.mark.parametrize("hint", _MIGHT_MATCH_HINTS)
-def test_might_match_is_implied_by_match(hint):
-    """Test that `might_match` is `True` whenever `match` is."""
+@pytest.mark.parametrize("hint", _GENERALISATION_HINTS)
+def test_cacheable_generalisation_is_cacheable_and_wider(hint):
+    """Test that the cacheable generalisation is cacheable and matches at least the
+    values that the signature matches."""
     s = Sig(hint)
-    for group in _MIGHT_MATCH_VALUES:
-        for v in group:
-            assert not s.match((v,)) or s.might_match((v,))
+    g = s.cacheable_generalisation
+    assert g.is_cacheable
+    if s.is_cacheable:
+        assert g is s
+    for v in _GENERALISATION_VALUES:
+        assert not s.match((v,)) or g.match((v,))
 
 
-@pytest.mark.parametrize("hint", _MIGHT_MATCH_HINTS)
-def test_might_match_depends_only_on_the_runtime_type(hint):
-    """Test that `might_match` gives the same answer for values of the same type."""
-    s = Sig(hint)
-    for group in _MIGHT_MATCH_VALUES:
-        assert len({s.might_match((v,)) for v in group}) == 1
+@pytest.mark.parametrize("hint", _GENERALISATION_HINTS)
+def test_cacheable_generalisation_depends_only_on_the_key(hint):
+    """Test that the cacheable generalisation matches all values with the same cache
+    key, or none of them."""
+    g = Sig(hint).cacheable_generalisation
+    key = type if g.is_faithful else _literal_key(g.literals)
+    matches = {}
+    for v in _GENERALISATION_VALUES:
+        matches.setdefault(key(v), set()).add(g.match((v,)))
+    assert all(len(m) == 1 for m in matches.values())
 
 
-def test_might_match_arity_and_varargs():
-    """Test that `might_match` checks the arity and the varargs."""
-    s = Sig(int, varargs=list[int])
-    assert s.might_match((1,))
-    assert s.might_match((1, [1]))
-    assert s.might_match((1, [1], [2]))
-    assert not s.might_match(())
-    assert not s.might_match(("a",))
-    # The varargs must be checked too, not just the fixed types.
-    assert not s.might_match((1, "a"))
+def test_cacheable_generalisation_arity_and_varargs():
+    """Test that the cacheable generalisation keeps the arity, the varargs and the
+    precedence."""
+    g = Sig(int, varargs=list[int], precedence=2).cacheable_generalisation
+    assert g == Sig(int, varargs=list, precedence=2)
+    g = Sig(int, list[int]).cacheable_generalisation
+    assert g == Sig(int, list)
+    assert not g.match((1,))
+    assert g.match((1, ["a"]))
 
-    s = Sig(int, list[int])
-    assert not s.might_match((1,))
-    assert not s.might_match((1, [1], [2]))
-    assert s.might_match((1, [1]))
-    # A list of the wrong element type cannot be ruled out by the runtime type.
-    assert s.might_match((1, ["a"]))
-    assert not s.match((1, ["a"]))
+
+def test_cacheable_generalisation_default_arguments():
+    """Test that the signatures for default arguments get their own generalisation."""
+
+    def f(x: list[int], y: list[int] = [1]):  # noqa: B006
+        pass
+
+    signatures = plum.append_default_args(Sig.from_callable(f), f)
+    assert [s.cacheable_generalisation for s in signatures] == [
+        Sig(list, list),
+        Sig(list),
+    ]
