@@ -70,6 +70,7 @@ class Signature(Comparable):
         "is_cacheable",
         "literals",
         "cacheable_generalisation",
+        "_matchers",
     )
 
     def __init__(
@@ -96,6 +97,9 @@ class Signature(Comparable):
         # A faithful signature is cacheable, so only look at the types again if not.
         self.is_cacheable = self.is_faithful or all(_is_cacheable(t) for t in resolved)
         self.literals: frozenset[object] = frozenset().union(*map(_literals, resolved))
+        # Bound matchers, by arity; see `_matcher`. `None` until one is asked for, since
+        # only the might-match cache of an uncacheable function uses them.
+        self._matchers: dict[int, Callable[[tuple[object, ...]], bool]] | None = None
         self.cacheable_generalisation: Signature
         if self.is_cacheable:
             self.cacheable_generalisation = self
@@ -362,6 +366,61 @@ class Signature(Comparable):
                     varargs_matched = False
 
         return frozenset(mismatches), varargs_matched
+
+
+def _matcher(signature: Signature, n: int, /) -> Callable[[tuple[object, ...]], bool]:
+    """:func:`_bind_matcher`, memoised on the signature and the arity.
+
+    Many might-match buckets hold the same method at the same arity. This lets them
+    share a matcher.
+
+    Args:
+        signature (:class:`Signature`): Signature to bind a matcher for.
+        n (int): Number of values the matcher will be given.
+
+    Returns:
+        function: Callable that takes a tuple of `n` values and returns whether they
+            match `signature`.
+    """
+    cache = signature._matchers
+    if cache is None:
+        cache = signature._matchers = {}
+    bound = cache.get(n)
+    if bound is None:
+        bound = cache[n] = _bind_matcher(signature, n)
+    return bound
+
+
+def _bind_matcher(
+    signature: Signature, n: int, /
+) -> Callable[[tuple[object, ...]], bool]:
+    """Bind :meth:`Signature.match` to tuples of exactly `n` values.
+
+    The arity check and the expansion of the variable arguments are done once, here,
+    rather than on every call.
+
+    This is not a method, because `mypyc` crashes on a closure in a method of a class
+    with a decorator it does not know, and :class:`Signature` has
+    :func:`.repr.rich_repr`.
+
+    Args:
+        signature (:class:`Signature`): Signature to bind a matcher for.
+        n (int): Number of values the matcher will be given.
+
+    Returns:
+        function: Callable that takes a tuple of `n` values and returns whether they
+            match `signature`.
+    """
+    k = len(signature.types)
+    if not (k == n or (k < n and signature.has_varargs)):
+        return lambda values: False
+    types = signature.expand_varargs(n)
+    check = is_bearable
+    if n == 1:
+        # By far the most common arity, and worth not paying a `zip` for.
+        (t,) = types
+        return lambda values: check(values[0], t)
+    return lambda values: all(check(v, t) for v, t in zip(values, types, strict=True))
 
 
 def inspect_signature(f: Callable[..., Any], /) -> inspect.Signature:

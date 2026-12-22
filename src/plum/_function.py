@@ -18,8 +18,9 @@ from ._resolver import (
     NotFoundLookupError,
     Resolver,
     _unwrap_invoked_methods,
+    resolution_order,
 )
-from ._signature import Signature, append_default_args
+from ._signature import Signature, _matcher, append_default_args
 from ._type import resolve_type_hint
 from ._util import TypeHint
 from ._wraps import update_wrapper, update_wrapper_names
@@ -117,6 +118,62 @@ def _classes_are_types(values: tuple[object, ...], /) -> bool:
     return True
 
 
+def _convert_async(
+    method: Callable[..., Any], return_type: TypeHint, /
+) -> tuple[Callable[..., Any], TypeHint]:
+    """Prepare a method whose return value is converted to `return_type`.
+
+    An `async def` method returns a coroutine, so its awaited result must be converted
+    instead. The wrapper does that, so the returned type becomes `Any`. Unwrap first,
+    since an invoked method can wrap an `async def` too.
+
+    Args:
+        method (function): Method.
+        return_type (type): Return type of `method`.
+
+    Returns:
+        tuple[function, type]: Method and the type to convert its return value to.
+    """
+    if return_type is not Any and inspect.iscoroutinefunction(
+        _unwrap_invoked_methods(method)
+    ):
+        return _async_return_conversion(method, return_type, _convert), Any
+    return method, return_type
+
+
+_MightMatchEntry = tuple[
+    Callable[[tuple[object, ...]], bool], Callable[..., Any], TypeHint
+]
+"""A method of a might-match bucket, prepared for matching: a matcher bound to the
+arity of the bucket, and the method and return type as `_convert_async` gives them."""
+
+_MightMatchBucket = tuple[tuple[_MightMatchEntry, ...], bool]
+"""A might-match bucket: the entries of the methods that are left, and whether the
+first entry that matches settles the call. See `_might_match_bucket`."""
+
+
+def _might_match_bucket(methods: MethodList, n: int, /) -> _MightMatchBucket:
+    """Build the might-match bucket for the methods that are left for `n` arguments.
+
+    If the methods have a resolution order, the entries are in that order, and the
+    first that matches is what full resolution selects. Otherwise, they are in
+    registration order, and only a unique match settles the call.
+
+    Args:
+        methods (:class:`.method.MethodList`): Methods that are left.
+        n (int): Number of arguments.
+
+    Returns:
+        :obj:`_MightMatchBucket`: The bucket.
+    """
+    order = resolution_order(methods)
+    entries = tuple(
+        (_matcher(m.signature, n), *_convert_async(m.implementation, m.return_type))
+        for m in (methods if order is None else order)
+    )
+    return entries, order is not None
+
+
 class _DocDescriptor:
     """Serve `__doc__`: `_class_doc` on class access, `_compute_doc()` on instances.
 
@@ -191,7 +248,7 @@ class Function(NativeBase):
     # Instance attributes are declared so `Function` can be a `mypyc` native class.
     _f: Callable[..., Any]
     _cache: dict[tuple[TypeHint, ...], tuple[Callable[..., Any], TypeHint]]
-    _might_match_cache: dict[tuple[object, ...], MethodList] | None
+    _might_match_cache: dict[tuple[object, ...], _MightMatchBucket] | None
     _doc: str
     _owner_name: str | None
     _owner: type | None
@@ -478,16 +535,12 @@ class Function(NativeBase):
                 self.clear_cache(reregister=False)
 
     def resolve_method(
-        self,
-        target: tuple[object, ...] | Signature,
-        methods: MethodList | None = None,
+        self, target: tuple[object, ...] | Signature
     ) -> tuple[Callable[..., Any], TypeHint]:
         """Find the method and return type for arguments.
 
         Args:
             target (object): Target.
-            methods (:class:`.method.MethodList`, optional): Narrowed list of methods
-                to consider. See :meth:`.resolver.Resolver.resolve`.
 
         Returns:
             `tuple[function, type]`:
@@ -498,7 +551,7 @@ class Function(NativeBase):
 
         try:
             # Attempt to find the method using the resolver.
-            method = self._resolver.resolve(target, methods)
+            method = self._resolver.resolve(target)
             impl = method.implementation
             return_type = method.return_type
 
@@ -611,13 +664,14 @@ class Function(NativeBase):
         """Resolve `target` after `key` missed the method cache `cache`.
 
         If the resolver is uncacheable, the methods that cannot match arguments with
-        this key are ruled out, and the methods that are left are cached under `key` in
-        the might-match cache. Resolution considers only those. They include every
-        method that matches, so the result, or the error, is the same as when
-        considering all methods. If the methods that are left are all cacheable, the
-        method itself is cached instead, as for a cacheable resolver. A `Signature` from
-        `invoke` has no values to rule methods out with, so it is resolved over all
-        methods.
+        this key are ruled out. If the methods that are left are all cacheable, the
+        method itself is cached, as for a cacheable resolver. Otherwise, a bucket of
+        the methods that are left is cached under `key` in the might-match cache. If
+        they are in resolution order, the first that matches is selected. Otherwise, a
+        unique match is selected. In any other case, `target` is resolved over all
+        methods, which also takes into account registrations made since the bucket was
+        built. A `Signature` from `invoke` has no values to rule methods out with, so it
+        is resolved over all methods.
 
         Args:
             target (tuple or :class:`.signature.Signature`): Arguments, or a signature
@@ -631,7 +685,7 @@ class Function(NativeBase):
         __tracebackhide__ = True
         resolver = self._resolver
         cacheable = resolver.is_cacheable
-        methods: MethodList | None = None
+        bucket: _MightMatchBucket | None = None
         might_match_cache = self._might_match_cache
         if (
             not cacheable
@@ -646,7 +700,7 @@ class Function(NativeBase):
             and _classes_are_types(target)
         ):
             try:
-                methods = might_match_cache[key]
+                bucket = might_match_cache[key]
             except KeyError:
                 # Rule out the methods whose cacheable generalisation does not match.
                 # Those match at least the values that the methods match, and whether
@@ -661,9 +715,26 @@ class Function(NativeBase):
                 # which of them match, so the method itself can be cached.
                 cacheable = all(m.signature.is_cacheable for m in methods)
                 if not cacheable:
+                    bucket = _might_match_bucket(methods, len(target))
                     if len(might_match_cache) >= _MIGHT_MATCH_CACHE_LIMIT:
                         might_match_cache.clear()
-                    might_match_cache[key] = methods
+                    might_match_cache[key] = bucket
+            if bucket is not None:
+                # The entries hold methods that are already converted for `async def`,
+                # so they can be returned as they are.
+                entries, first_wins = bucket
+                if first_wins:
+                    # The first method that matches is the one that full resolution
+                    # selects. See `resolution_order`.
+                    for match, impl, return_type in entries:
+                        if match(target):
+                            return impl, return_type
+                else:
+                    # A method that matches alone is the only candidate that
+                    # `Resolver.resolve` can collect, so full resolution selects it.
+                    hits = [entry for entry in entries if entry[0](target)]
+                    if len(hits) == 1:
+                        return hits[0][1], hits[0][2]
 
         # If `clear_cache` runs while the method is being resolved, the result may be
         # outdated and must not end up in the cache. Holding `self._lock` during
@@ -674,21 +745,9 @@ class Function(NativeBase):
         # takes `self._cache` before computing the key: afterwards, `cache` is either
         # still the live cache, or the old dictionary, which nothing reads any more, so
         # storing into it is harmless.
-        # A registration since `key` was computed replaces `self._cache` and may add a
-        # method that `methods` lacks, so then resolve over all methods. Flush pending
-        # registrations first, since `resolve_method` would only do so after this check.
-        self._resolve_pending_registrations()
-        if cache is not self._cache:
-            methods = None
-        method, return_type = self.resolve_method(target, methods)
-
-        # An `async def` method returns a coroutine, so convert its awaited result
-        # instead. The wrapper converts, so `return_type` becomes `Any`. Unwrap first,
-        # since an invoked method can wrap an `async def` too.
-        impl = _unwrap_invoked_methods(method)
-        if return_type is not Any and inspect.iscoroutinefunction(impl):
-            method = _async_return_conversion(method, return_type, _convert)
-            return_type = Any
+        # Resolve over all methods, not over those of a bucket, which may predate a
+        # registration.
+        method, return_type = _convert_async(*self.resolve_method(target))
 
         if cacheable:
             # Empty a full cache rather than stop caching, so that arguments that are

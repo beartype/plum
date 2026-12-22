@@ -1,11 +1,19 @@
+import itertools
+import random
 import sys
+import threading
+from collections.abc import Iterable
+from concurrent.futures import ThreadPoolExecutor
+from functools import partial
 from typing import Literal
 
 import pytest
 
 import plum
 from .util import benchmark
-from plum._function import _LITERAL_CACHE_LIMIT
+from plum import _function as _function_module
+from plum._function import _LITERAL_CACHE_LIMIT, Function
+from plum._resolver import _MAX_ORDERED_METHODS
 
 
 def _traced():
@@ -533,7 +541,8 @@ def test_might_match_cache_rules_out_methods(dispatch):
 
     # A `list` cannot match `int`, so the methods on lists are left for it.
     assert list(f._might_match_cache) == [(list,)]
-    assert len(f._might_match_cache[(list,)]) == 2
+    entries, _ = f._might_match_cache[(list,)]
+    assert len(entries) == 2
     # An `int` can only match the method on `int`, which is cacheable, so that method
     # is cached.
     assert list(f._cache) == [(int,)]
@@ -803,3 +812,341 @@ def test_might_match_cache_is_not_allocated_for_cacheable_functions(dispatch):
 
     assert f(1) == "int"
     assert f._might_match_cache is None
+
+
+@pytest.mark.incompatible_with_mypyc
+def test_might_match_bucket_overtaken_by_a_clear_is_not_cached(monkeypatch, dispatch):
+    """Test that a bucket built before a `clear_cache` is not stored after it."""
+
+    @dispatch
+    def f(x: list[int]):
+        return "v1"
+
+    f._resolve_pending_registrations()
+
+    building, invalidated, parked_once = (
+        threading.Event(),
+        threading.Event(),
+        threading.Event(),
+    )
+    original = _function_module.resolution_order
+
+    def parked(methods):
+        # Park after narrowing and before the store. Only the first call parks.
+        out = original(methods)
+        if not parked_once.is_set():
+            parked_once.set()
+            building.set()
+            assert invalidated.wait(5), "the clear never landed"
+        return out
+
+    monkeypatch.setattr(_function_module, "resolution_order", parked)
+    with ThreadPoolExecutor(1) as pool:
+        # `[1]` and `["a"]` below share a runtime type (`list`), so both key the
+        # might-match cache under the same bucket, `(list,)`.
+        call = pool.submit(f, [1])
+        assert building.wait(5), "the parked thread never reached the park"
+
+        @dispatch
+        def f(x: list[str]):  # noqa: F811
+            return "v2"
+
+        f._resolve_pending_registrations()
+        assert not f._might_match_cache  # Cleared by the registration.
+
+        # Warm a *new* `(list,)` bucket, correctly narrowed to both methods now
+        # that the registration has landed.
+        assert f(["a"]) == "v2"
+        assert len(f._might_match_cache[(list,)][0]) == 2
+
+        invalidated.set()
+        call.result(5)
+
+    # The parked build, narrowed to only the superseded `list[int]` method, must
+    # not have overwritten the freshly warmed two-method bucket.
+    assert len(f._might_match_cache[(list,)][0]) == 2
+    assert f(["a"]) == "v2"
+
+
+_mro_dispatch = plum.Dispatcher()
+
+
+class _MroBase:
+    def f(self, x):
+        return "base"
+
+
+class _MroSub(_MroBase):
+    @_mro_dispatch
+    def f(self, x: list[int]):
+        return "sub"
+
+
+def test_might_match_cache_orders_a_comparable_bucket(dispatch):
+    """Test that a bucket of comparable methods is in resolution order."""
+
+    @dispatch
+    def f(x: list):
+        return "list"
+
+    @dispatch
+    def f(x: list[int]):
+        return "list[int]"
+
+    assert f([1]) == "list[int]"
+    assert f(["a"]) == "list"
+    entries, first_wins = f._might_match_cache[(list,)]
+    assert first_wins
+    assert [impl(None) for _, impl, _ in entries] == ["list[int]", "list"]
+
+
+def test_might_match_cache_settles_an_unordered_bucket_on_a_unique_match(dispatch):
+    """Test that an unordered bucket settles a call that matches one method."""
+
+    @dispatch
+    def f(x: list[int]):
+        return "list[int]"
+
+    @dispatch
+    def f(x: list[str]):
+        return "list[str]"
+
+    assert f([1]) == "list[int]"
+    assert f(["a"]) == "list[str]"
+    # The empty list matches both, so the bucket cannot be ordered.
+    assert not f._might_match_cache[(list,)][1]
+    # Several matches or none fall through to full resolution.
+    with pytest.raises(plum.AmbiguousLookupError):
+        f([])
+    with pytest.raises(plum.NotFoundLookupError):
+        f([1.0])
+
+
+@pytest.mark.incompatible_with_mypyc
+def test_might_match_cache_fallback_resolves_against_the_current_methods(
+    monkeypatch, dispatch
+):
+    """Test that a call the bucket does not settle resolves over the current methods."""
+
+    @dispatch
+    def f(x: list[int]):
+        return "list[int]"
+
+    @dispatch
+    def f(x: list[str]):
+        return "list[str]"
+
+    # Warm an incomparable, two-method bucket for `list` arguments.
+    assert f([1]) == "list[int]"
+    assert f(["a"]) == "list[str]"
+    assert not f._might_match_cache[(list,)][1]
+
+    reached_fallback, registered = threading.Event(), threading.Event()
+    original, target = Function.resolve_method, f
+
+    def parked(self, *args, **kw_args):
+        if self is target:
+            reached_fallback.set()
+            # Park until the registration below is pending.
+            assert registered.wait(5), "the registration never landed"
+        return original(self, *args, **kw_args)
+
+    monkeypatch.setattr(Function, "resolve_method", parked)
+    with ThreadPoolExecutor(1) as pool:
+        # A list of floats matches neither registered method: falls through to
+        # the fallback, past both fast paths.
+        call = pool.submit(f, [1.0])
+        assert reached_fallback.wait(5), "the parked thread never reached the fallback"
+
+        @dispatch
+        def f(x: list[float]):  # noqa: F811
+            return "list[float]"
+
+        f._resolve_pending_registrations()
+        registered.set()
+
+        assert call.result(5) == "list[float]"
+
+
+def test_might_match_cache_orders_equally_specific_methods_by_registration(dispatch):
+    """Test that an ordered bucket breaks a tie by registration, not precedence."""
+
+    @dispatch(precedence=1)
+    def f(x: list[int]):
+        return "first"
+
+    @dispatch
+    def f(x: list[int]):
+        return "second"
+
+    # The two signatures are below each other but not equal, since they differ in
+    # precedence. Full resolution keeps the last registered one, and so must the
+    # ordering, cold and warm.
+    assert f([1]) == "second"
+    assert f([1]) == "second"
+    assert f._might_match_cache[(list,)][1]
+    assert f._resolver.resolve(([1],)).implementation([1]) == "second"
+
+
+def test_might_match_cache_leaves_a_large_bucket_unordered(dispatch):
+    hints = [
+        list[int],
+        list[str],
+        list[bool],
+        list[float],
+        list[bytes],
+        list[complex],
+        list[frozenset],
+        list[tuple],
+        list[dict],
+        list[set],
+        list[object],
+    ]
+    f = None
+    for i, hint in enumerate(hints):
+
+        def impl(x, _i=i):
+            return _i
+
+        impl.__name__ = "big"
+        f = dispatch.multi(plum.Signature(hint))(impl)
+
+    # Ordering is quadratic in the size of the bucket, so a large one is left to the
+    # unique-match path, which resolves it exactly as full resolution does.
+    assert len(f.methods) > _MAX_ORDERED_METHODS
+    assert f([1]) == 0
+    assert not f._might_match_cache[(list,)][1]
+    assert f(["a"]) == 1
+
+
+def test_might_match_cache_first_match_preserves_the_mro_fallback():
+    # `["a"]` lands in the same bucket as `[1]` but matches nothing in it, so the
+    # first-match path has to fall through to the walk up the MRO.
+    sub = _MroSub()
+    assert sub.f([1]) == "sub"
+    assert sub.f(["a"]) == "base"
+    assert sub.f(["a"]) == "base"
+
+
+_FUZZ_HINTS = (
+    list[int],
+    list[str],
+    list[object],
+    list,
+    tuple[int, ...],
+    dict[str, int],
+    Iterable[int],
+    list[int] | int,
+    Literal[1],
+    int,
+    object,
+)
+
+# Beartype checks a container by sampling an element, so a heterogeneous container
+# would make `match` itself random and the comparison meaningless. Every container
+# here is homogeneous.
+_FUZZ_VALUES = (
+    [],
+    [1],
+    [1, 2],
+    ["a"],
+    [[1]],
+    (1, 2),
+    (),
+    {"a": 1},
+    {"a": "b"},
+    1,
+    2,
+    "a",
+    object(),
+)
+
+
+def _fuzz_function(rng):
+    """Build a function from a random set of methods over `_FUZZ_HINTS`.
+
+    Returns the function and a map from each implementation to its index.
+    """
+    impls = {}
+    f = None
+    for i in range(rng.randint(1, 4)):
+
+        def impl(*args, _i=i):
+            return _i
+
+        impl.__name__ = "fuzzed"
+        types = [rng.choice(_FUZZ_HINTS) for _ in range(rng.randint(1, 2))]
+        varargs = rng.choice(_FUZZ_HINTS) if rng.random() < 0.2 else plum.Missing
+        signature = plum.Signature(
+            *types, varargs=varargs, precedence=rng.choice((0, 0, 1))
+        )
+        if f is None:
+            f = plum.Function(impl)
+        f.register(impl, signature=signature, precedence=None)
+        impls[impl] = i
+    f._resolve_pending_registrations()
+    return f, impls
+
+
+def _resolved_index(f, args, impls):
+    """The index of the method full resolution selects, using no cache at all."""
+    return impls[f._resolver.resolve(args).implementation]
+
+
+def _outcome(call, impls):
+    """Run `call` and reduce whatever it does to a comparable value."""
+    try:
+        return ("value", call())
+    except plum.AmbiguousLookupError as e:
+        return ("ambiguous", tuple(sorted(impls[m.implementation] for m in e.methods)))
+    except plum.NotFoundLookupError as e:
+        return ("not found", tuple(sorted(impls[m.implementation] for m in e.methods)))
+
+
+def test_might_match_cache_differential_fuzz():
+    """Test that the might-match cache agrees with full resolution on random methods."""
+    rng = random.Random(20240611)
+    uncacheable = 0
+
+    for _ in range(100):
+        f, impls = _fuzz_function(rng)
+        uncacheable += not f._resolver.is_cacheable
+
+        for n in (1, 2, 3):
+            for args in itertools.product(_FUZZ_VALUES, repeat=n):
+                if n > 1 and rng.random() > 0.15:
+                    continue
+
+                # The reference: full resolution over every method, no cache at all.
+                reference = _outcome(partial(_resolved_index, f, args, impls), impls)
+
+                # Cold: every call rebuilds the bucket from scratch.
+                f.clear_cache(reregister=False)
+                cold = _outcome(partial(f, *args), impls)
+                # Warm: the bucket built by the call above is reused.
+                warm = _outcome(partial(f, *args), impls)
+
+                assert cold == reference, (args, f.methods)
+                assert warm == reference, (args, f.methods)
+
+    # The fast paths under test only run for an uncacheable resolver, so the corpus
+    # has to actually produce those.
+    assert uncacheable > 60
+
+
+def test_matchers_are_shared_across_might_match_cache_buckets(dispatch):
+    """Test that buckets share one matcher per signature and arity."""
+
+    @dispatch
+    def f(x: list[int], y: object):
+        return "list[int]"
+
+    @dispatch
+    def f(x: object, y: object):
+        return "object"
+
+    f([1], 1)
+    f([1], "a")
+    entries = [entry for bucket, _ in f._might_match_cache.values() for entry in bucket]
+    assert len(entries) == 4
+    assert len({id(match) for match, _, _ in entries}) == 2
