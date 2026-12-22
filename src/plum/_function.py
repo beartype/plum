@@ -367,8 +367,9 @@ class Function(NativeBase):
             self._cache = {}
 
             if reregister:
-                # Add all resolved to pending.
-                self._pending.extend(self._resolved)
+                # Replay older registrations first so pending redefinitions win.
+                if self._resolved:
+                    self._pending = self._resolved + self._pending
 
                 # Clear resolved.
                 self._resolved = []
@@ -410,38 +411,34 @@ class Function(NativeBase):
         with self._lock:
             # Re-check under the lock: another thread may have completed the resolution
             # while we were waiting to acquire it.
-            if not self._pending:
-                return
+            while self._pending:
+                pending, resolver = self._pending, self._resolver
+                for f, signature, precedence in pending:
+                    # Obtain the signature if it is not available.
+                    if signature is None:
+                        # When signature is `None`, precedence should always be set.
+                        assert precedence is not None
+                        signature = Signature.from_callable(f, precedence=precedence)
+                    else:
+                        # Ensure that the implementation is `f`, but make a copy before
+                        # mutating.
+                        signature = copy(signature)
 
-            # Keep track of whether anything registered.
-            registered = False
+                    # Process default values.
+                    for subsignature in append_default_args(signature, f):
+                        submethod = Method(f, subsignature, function_name=self.__name__)
+                        resolver.register(submethod)
 
-            # Perform any pending registrations.
-            for f, signature, precedence in self._pending:
-                # Add to resolved registrations.
-                self._resolved.append((f, signature, precedence))
-
-                # Obtain the signature if it is not available.
-                if signature is None:
-                    # When signature is `None`, precedence should always be set.
-                    assert precedence is not None
-                    signature = Signature.from_callable(f, precedence=precedence)
+                    # A warning handler can reenter clear_cache. Restart on the
+                    # replacement resolver before processing any more methods.
+                    if self._resolver is not resolver:
+                        break
                 else:
-                    # Ensure that the implementation is `f`, but make a copy before
-                    # mutating.
-                    signature = copy(signature)
+                    self._resolved.extend(pending)
+                    self._pending = []
 
-                # Process default values.
-                for subsignature in append_default_args(signature, f):
-                    submethod = Method(f, subsignature, function_name=self.__name__)
-                    self._resolver.register(submethod)
-                    registered = True
-
-            if registered:
-                self._pending = []
-
-                # Clear cache. Reenters `self._lock`, which is why it is an `RLock`.
-                self.clear_cache(reregister=False)
+                    # Reenters self._lock, which is why it is an RLock.
+                    self.clear_cache(reregister=False)
 
     def resolve_method(
         self, target: tuple[object, ...] | Signature
