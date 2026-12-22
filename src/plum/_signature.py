@@ -5,7 +5,6 @@ __all__ = ("Signature", "append_default_args", "inspect_signature")
 import inspect
 import operator
 from collections.abc import Callable, Iterable
-from copy import copy
 from typing import Any, ClassVar, get_type_hints
 from typing_extensions import Self
 
@@ -16,6 +15,7 @@ from beartype.peps import resolve_pep563 as beartype_resolve_pep563
 
 from ._bear import is_bearable
 from ._type import (
+    _cacheable_generalisation,
     _is_cacheable,
     _is_faithful,
     _literals,
@@ -54,6 +54,9 @@ class Signature(Comparable):
         is_faithful (bool): Whether this signature only uses faithful types.
         is_cacheable (bool): Whether this signature only uses cacheable types.
         literals (frozenset): All `Literal` values in the types.
+        cacheable_generalisation (:class:`Signature`): Cacheable signature that
+            matches at least the values that this signature matches. This signature
+            itself if it is cacheable.
     """
 
     _default_varargs: ClassVar = Missing
@@ -66,6 +69,7 @@ class Signature(Comparable):
         "is_faithful",
         "is_cacheable",
         "literals",
+        "cacheable_generalisation",
     )
 
     def __init__(
@@ -94,6 +98,19 @@ class Signature(Comparable):
         # A faithful signature is cacheable, so only look at the types again if not.
         self.is_cacheable = self.is_faithful or all(_is_cacheable(t) for t in resolved)
         self.literals: frozenset[object] = frozenset().union(*map(_literals, resolved))
+        self.cacheable_generalisation: Signature
+        if self.is_cacheable:
+            self.cacheable_generalisation = self
+        else:
+            general = [_cacheable_generalisation(t) for t in resolved]
+            if self.varargs is Missing:
+                self.cacheable_generalisation = Signature(
+                    *general, precedence=precedence
+                )
+            else:
+                self.cacheable_generalisation = Signature(
+                    *general[:-1], varargs=general[-1], precedence=precedence
+                )
 
     @staticmethod
     def from_callable(f: Callable[..., Any], precedence: int = 0) -> "Signature":
@@ -463,15 +480,12 @@ def append_default_args(signature: Signature, f: Callable[..., Any]) -> list[Sig
         if p.kind == p.VAR_POSITIONAL:
             continue
 
-        signature_copy = copy(signatures[-1])
-
-        # As specified over, these additional signatures should never have variable
-        # arguments.
-        signature_copy.varargs = Missing
-
-        # Remove the last positional argument.
-        signature_copy.types = signature_copy.types[:-1]
-
-        signatures.append(signature_copy)
+        # Remove the last positional argument. As specified above, these additional
+        # signatures never have variable arguments. Build a new signature rather than
+        # change a copy, so that the attributes derived from the types are updated.
+        previous = signatures[-1]
+        signatures.append(
+            Signature(*previous.types[:-1], precedence=previous.precedence)
+        )
 
     return signatures
