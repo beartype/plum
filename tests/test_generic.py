@@ -85,7 +85,7 @@ def test_dispatch_on_user_generic():
         ((IntBox, None),),
         ((StrBox, None),),
     }
-    assert not f._verify_cache
+    assert not f._might_match_cache
 
 
 def test_bare_fallback():
@@ -195,7 +195,7 @@ def test_values_without_orig_class_share_a_verdict() -> None:
             assert len({signature.match((v,)) for v in group}) == 1, (hint, group)
 
 
-def test_parametrised_builtins_still_use_the_verify_cache() -> None:
+def test_parametrised_builtins_still_use_the_might_match_cache() -> None:
     """Test that a `list[int]` method is not cacheable."""
     dispatch = Dispatcher()
 
@@ -210,16 +210,40 @@ def test_parametrised_builtins_still_use_the_verify_cache() -> None:
     assert f([1]) == "int"
     assert not f._resolver.is_cacheable
     assert not f._cache
-    assert f._verify_cache
+    assert f._might_match_cache
     assert f(["a"]) == "str"
 
 
-def test_might_match_includes_generic_methods() -> None:
-    """`might_match` must never exclude a `Box[int]` method for a runtime `Box`."""
-    for value in (Box[int](1), Box[str]("a"), Box(1), IntBox(), StrBox()):
-        assert Signature(Box[int]).might_match((value,))
-        assert Signature(Box).might_match((value,))
-    assert not Signature(Box[int]).might_match((1,))
+def test_cacheable_generalisation_keeps_generic_methods() -> None:
+    """Test that a parametrised user generic is its own cacheable generalisation, so
+    that it is ruled out by `__orig_class__`, and that a container of one is not."""
+    assert Signature(Box[int]).cacheable_generalisation == Signature(Box[int])
+    assert Signature(list[Box[int]]).cacheable_generalisation == Signature(list)
+
+
+def test_generic_and_parametrised_builtin() -> None:
+    """Test that methods on `Box[...]` are cached next to a method on `list[int]`."""
+    dispatch = Dispatcher()
+
+    @dispatch
+    def f(x: Box[int]) -> str:
+        return "Box[int]"
+
+    @dispatch
+    def f(x: Box[str]) -> str:
+        return "Box[str]"
+
+    @dispatch
+    def f(x: list[int]) -> str:
+        return "list[int]"
+
+    assert f(Box[int](1)) == "Box[int]"
+    assert f(Box[str]("a")) == "Box[str]"
+    assert f([1]) == "list[int]"
+    assert not f._resolver.is_cacheable and f._resolver.has_generic
+    # The method on `list[int]` is ruled out for a `Box`, so those are cached.
+    assert set(f._cache) == {((Box, Box[int]),), ((Box, Box[str]),)}
+    assert list(f._might_match_cache) == [((list, None),)]
 
 
 def test_resolve_type_hint_resolves_generic_arguments():
