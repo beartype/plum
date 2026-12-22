@@ -656,6 +656,12 @@ class Function(NativeBase):
         # takes `self._cache` before computing the key: afterwards, `cache` is either
         # still the live cache, or the old dictionary, which nothing reads any more, so
         # storing into it is harmless.
+        # A registration since `key` was computed replaces `self._cache` and may add a
+        # method that `methods` lacks, so then resolve over all methods. Flush pending
+        # registrations first, since `resolve_method` would only do so after this check.
+        self._resolve_pending_registrations()
+        if cache is not self._cache:
+            methods = None
         method, return_type = self.resolve_method(target, methods)
 
         # An `async def` method returns a coroutine, so convert its awaited result

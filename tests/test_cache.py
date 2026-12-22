@@ -593,6 +593,33 @@ def test_might_match_cache_clearing(dispatch: plum.Dispatcher):
     assert not f._might_match_cache
 
 
+# A compiled `Function` does not allow its methods to be replaced on an instance.
+@pytest.mark.incompatible_with_mypyc
+def test_might_match_cache_sees_a_pending_registration(dispatch):
+    """Test that a registration made pending after the might-match cache is read is
+    still considered."""
+
+    @dispatch
+    def f(x: list[int]):
+        return "list[int]"
+
+    @dispatch
+    def f(x: list[str]):
+        return "list[str]"
+
+    assert f([1]) == "list[int]"
+    original = f._resolve_pending_registrations
+
+    def register_then_flush():
+        # Runs after the bucket for `list` is read and before resolution.
+        f.register(lambda x: "list[float]", plum.Signature(list[float]))
+        del f._resolve_pending_registrations
+        original()
+
+    f._resolve_pending_registrations = register_then_flush
+    assert f([1.0]) == "list[float]"
+
+
 def test_might_match_cache_preserves_ambiguity_and_precedence(dispatch):
     """Test that narrowing preserves ambiguity and its resolution by precedence."""
 
