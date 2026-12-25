@@ -427,7 +427,7 @@ class Resolver:
                 )
 
 
-_MAX_ORDERED_METHODS = 10
+_MAX_ORDERED_METHODS = 20
 """Largest number of methods :func:`resolution_order` attempts to order.
 
 Ordering takes a quadratic number of signature comparisons, which are not cheap, and

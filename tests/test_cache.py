@@ -989,34 +989,26 @@ def test_might_match_cache_orders_equally_specific_methods_by_registration(dispa
 
 
 def test_might_match_cache_leaves_a_large_bucket_unordered(dispatch):
-    hints = [
-        list[int],
-        list[str],
-        list[bool],
-        list[float],
-        list[bytes],
-        list[complex],
-        list[frozenset],
-        list[tuple],
-        list[dict],
-        list[set],
-        list[object],
-    ]
+    # Every class is a subclass of the previous one, so the methods do have a resolution
+    # order, and only the limit keeps the bucket unordered.
+    classes = [type("Big0", (), {})]
+    for i in range(1, _MAX_ORDERED_METHODS + 1):
+        classes.append(type(f"Big{i}", (classes[-1],), {}))
     f = None
-    for i, hint in enumerate(hints):
+    for i, c in enumerate(classes):
 
         def impl(x, _i=i):
             return _i
 
         impl.__name__ = "big"
-        f = dispatch.multi(plum.Signature(hint))(impl)
+        f = dispatch.multi(plum.Signature(list[c]))(impl)
 
     # Ordering is quadratic in the size of the bucket, so a large one is left to the
-    # unique-match path, which resolves it exactly as full resolution does.
+    # unique-match path and full resolution.
     assert len(f.methods) > _MAX_ORDERED_METHODS
-    assert f([1]) == 0
+    assert f([classes[0]()]) == 0
     assert not f._might_match_cache[(list,)][1]
-    assert f(["a"]) == 1
+    assert f([classes[-1]()]) == _MAX_ORDERED_METHODS
 
 
 def test_might_match_cache_first_match_preserves_the_mro_fallback():
