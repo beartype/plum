@@ -573,6 +573,31 @@ def _is_cacheable(x: object, /) -> bool:
     return _is_faithful(x)
 
 
+def _cacheable_generalisation(x: object, /) -> object:
+    """Get a cacheable type hint that matches at least the objects that `x` matches.
+
+    For example, `list[int]` becomes `list`. If `x` is cacheable, this is `x` itself.
+
+    Args:
+        x (type or type hint): Resolved type hint.
+
+    Returns:
+        type or type hint: Cacheable type hint.
+    """
+    if _is_cacheable(x):
+        return x
+    origin = get_origin(x)
+    if origin in UNION_TYPES:
+        return reduce(or_, map(_cacheable_generalisation, get_args(x)))
+    if origin is Annotated:
+        # The metadata can only rule out further objects.
+        return _cacheable_generalisation(get_args(x)[0])
+    if isinstance(origin, type):
+        # Whatever matches `list[int]` is a `list`.
+        return _cacheable_generalisation(origin)
+    return object
+
+
 class _Identity:
     """Wrapper that hashes by `id` and compares by identity.
 

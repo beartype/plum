@@ -5,7 +5,6 @@ __all__ = ("Signature", "append_default_args", "inspect_signature")
 import inspect
 import operator
 from collections.abc import Callable, Iterable
-from copy import copy
 from typing import Any, ClassVar, get_type_hints
 from typing_extensions import Self
 
@@ -16,6 +15,7 @@ from beartype.peps import resolve_pep563 as beartype_resolve_pep563
 
 from ._bear import is_bearable
 from ._type import (
+    _cacheable_generalisation,
     _is_cacheable,
     _is_faithful,
     _literals,
@@ -54,6 +54,9 @@ class Signature(Comparable):
         is_faithful (bool): Whether this signature only uses faithful types.
         is_cacheable (bool): Whether this signature only uses cacheable types.
         literals (frozenset): All `Literal` values in the types.
+        cacheable_generalisation (:class:`Signature`): Cacheable signature that
+            matches at least the values that this signature matches. This signature
+            itself if it is cacheable.
     """
 
     _default_varargs: ClassVar = Missing
@@ -66,6 +69,8 @@ class Signature(Comparable):
         "is_faithful",
         "is_cacheable",
         "literals",
+        "cacheable_generalisation",
+        "_matchers",
     )
 
     def __init__(
@@ -94,6 +99,22 @@ class Signature(Comparable):
         # A faithful signature is cacheable, so only look at the types again if not.
         self.is_cacheable = self.is_faithful or all(_is_cacheable(t) for t in resolved)
         self.literals: frozenset[object] = frozenset().union(*map(_literals, resolved))
+        # Bound matchers, by arity; see `_matcher`. `None` until one is asked for, since
+        # only the might-match cache of an uncacheable function uses them.
+        self._matchers: dict[int, Callable[[tuple[object, ...]], bool]] | None = None
+        self.cacheable_generalisation: Signature
+        if self.is_cacheable:
+            self.cacheable_generalisation = self
+        else:
+            general = [_cacheable_generalisation(t) for t in resolved]
+            if self.varargs is Missing:
+                self.cacheable_generalisation = Signature(
+                    *general, precedence=precedence
+                )
+            else:
+                self.cacheable_generalisation = Signature(
+                    *general[:-1], varargs=general[-1], precedence=precedence
+                )
 
     @staticmethod
     def from_callable(f: Callable[..., Any], precedence: int = 0) -> "Signature":
@@ -146,7 +167,12 @@ class Signature(Comparable):
         if not isinstance(other, Signature):
             return False
 
-        if len(self.types) != len(other.types):
+        # Comparing types is expensive, so first rule out the cheap differences.
+        if (
+            len(self.types) != len(other.types)
+            or (self.varargs is Missing) != (other.varargs is Missing)
+            or self.precedence != other.precedence
+        ):
             return False
 
         # We don't need to check faithfulness, because that is automatically
@@ -157,16 +183,11 @@ class Signature(Comparable):
         types_equal = all(
             _type_hint_eq(x, y) for x, y in zip(self.types, other.types, strict=True)
         )
-        if self.varargs is Missing:
-            # Both must be missing.
-            varargs_equal = other.varargs is Missing
-        elif other.varargs is Missing:
-            # Neither must be missing.
-            varargs_equal = False
-        else:
-            # And they must be equal.
-            varargs_equal = _type_hint_eq(self.varargs, other.varargs)
-        return types_equal and varargs_equal and self.precedence == other.precedence
+        # By the check above, either both have varargs or neither does.
+        varargs_equal = self.varargs is Missing or _type_hint_eq(
+            self.varargs, other.varargs
+        )
+        return types_equal and varargs_equal
 
     def __hash__(self) -> int:
         return hash((Signature, *self.types, self.varargs))
@@ -261,6 +282,19 @@ class Signature(Comparable):
         else:
             return False
 
+    def is_comparable(self, other: object, /) -> bool:
+        """Check whether this signature is comparable with another one.
+
+        Args:
+            other (object): Object to check comparability with.
+
+        Returns:
+            bool: Whether this signature is comparable with `other`.
+        """
+        # Same as `Comparable.is_comparable`, but without the two calls of `__eq__`
+        # that `<` and `>` make there.
+        return isinstance(other, Signature) and (self <= other or other <= self)
+
     def match(self, values: tuple[object, ...], /) -> bool:
         """Check whether values match the signature.
 
@@ -334,6 +368,61 @@ class Signature(Comparable):
                     varargs_matched = False
 
         return frozenset(mismatches), varargs_matched
+
+
+def _matcher(signature: Signature, n: int, /) -> Callable[[tuple[object, ...]], bool]:
+    """:func:`_bind_matcher`, memoised on the signature and the arity.
+
+    Many might-match buckets hold the same method at the same arity. This lets them
+    share a matcher.
+
+    Args:
+        signature (:class:`Signature`): Signature to bind a matcher for.
+        n (int): Number of values the matcher will be given.
+
+    Returns:
+        function: Callable that takes a tuple of `n` values and returns whether they
+            match `signature`.
+    """
+    cache = signature._matchers
+    if cache is None:
+        cache = signature._matchers = {}
+    bound = cache.get(n)
+    if bound is None:
+        bound = cache[n] = _bind_matcher(signature, n)
+    return bound
+
+
+def _bind_matcher(
+    signature: Signature, n: int, /
+) -> Callable[[tuple[object, ...]], bool]:
+    """Bind :meth:`Signature.match` to tuples of exactly `n` values.
+
+    The arity check and the expansion of the variable arguments are done once, here,
+    rather than on every call.
+
+    This is not a method, because `mypyc` crashes on a closure in a method of a class
+    with a decorator it does not know, and :class:`Signature` has
+    :func:`.repr.rich_repr`.
+
+    Args:
+        signature (:class:`Signature`): Signature to bind a matcher for.
+        n (int): Number of values the matcher will be given.
+
+    Returns:
+        function: Callable that takes a tuple of `n` values and returns whether they
+            match `signature`.
+    """
+    k = len(signature.types)
+    if not (k == n or (k < n and signature.has_varargs)):
+        return lambda values: False
+    types = signature.expand_varargs(n)
+    check = is_bearable
+    if n == 1:
+        # By far the most common arity, and worth not paying a `zip` for.
+        (t,) = types
+        return lambda values: check(values[0], t)
+    return lambda values: all(check(v, t) for v, t in zip(values, types, strict=True))
 
 
 def inspect_signature(f: Callable[..., Any], /) -> inspect.Signature:
@@ -463,15 +552,12 @@ def append_default_args(signature: Signature, f: Callable[..., Any]) -> list[Sig
         if p.kind == p.VAR_POSITIONAL:
             continue
 
-        signature_copy = copy(signatures[-1])
-
-        # As specified over, these additional signatures should never have variable
-        # arguments.
-        signature_copy.varargs = Missing
-
-        # Remove the last positional argument.
-        signature_copy.types = signature_copy.types[:-1]
-
-        signatures.append(signature_copy)
+        # Remove the last positional argument. As specified above, these additional
+        # signatures never have variable arguments. Build a new signature rather than
+        # change a copy, so that the attributes derived from the types are updated.
+        previous = signatures[-1]
+        signatures.append(
+            Signature(*previous.types[:-1], precedence=previous.precedence)
+        )
 
     return signatures

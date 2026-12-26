@@ -4,7 +4,8 @@ import inspect
 import os
 import textwrap
 import threading
-from collections.abc import Callable
+import weakref
+from collections.abc import Callable, Iterator
 from copy import copy
 from types import MethodType
 from typing import Any, ClassVar, Protocol, TypeVar, overload
@@ -18,8 +19,9 @@ from ._resolver import (
     NotFoundLookupError,
     Resolver,
     _unwrap_invoked_methods,
+    resolution_order,
 )
-from ._signature import Signature, append_default_args
+from ._signature import Signature, _matcher, append_default_args
 from ._type import resolve_type_hint
 from ._util import TypeHint
 from ._wraps import update_wrapper, update_wrapper_names
@@ -30,6 +32,13 @@ _LITERAL_CACHE_LIMIT = 4096
 Such a function keys an instance of a subclass of `int`, `str` or `bytes` by identity,
 so a new entry could be added for every call. When the limit is reached, the cache is
 emptied."""
+
+_MIGHT_MATCH_CACHE_LIMIT = 4096
+"""int: Maximum number of entries in the might-match cache of a function.
+
+The might-match cache maps the cache keys of arguments to the methods that are not
+ruled out for them. It can grow with the product of the numbers of keys passed for each
+argument. When the limit is reached, the cache is emptied."""
 
 # Annotated (not left to inference as `None`) so a `mypyc`-compiled `_function` accepts
 # the external assignment `plum._function._promised_convert = convert` in `_promotion`.
@@ -92,6 +101,80 @@ class _InvokedMethod(NativeBase):
         return _convert(self._method(*args, **kw), self._return_type)
 
 
+def _classes_are_types(values: tuple[object, ...], /) -> bool:
+    """Check whether `v.__class__ is type(v)` for all values `v`.
+
+    This is a loop rather than `all` over a generator, because it runs on every call
+    that uses the might-match cache, and the generator would take most of the time.
+
+    Args:
+        values (tuple[object, ...]): Values.
+
+    Returns:
+        bool: Whether the class of every value is its type.
+    """
+    for v in values:  # noqa: SIM110
+        if v.__class__ is not type(v):
+            return False
+    return True
+
+
+def _convert_async(
+    method: Callable[..., Any], return_type: TypeHint, /
+) -> tuple[Callable[..., Any], TypeHint]:
+    """Prepare a method whose return value is converted to `return_type`.
+
+    An `async def` method returns a coroutine, so its awaited result must be converted
+    instead. The wrapper does that, so the returned type becomes `Any`. Unwrap first,
+    since an invoked method can wrap an `async def` too.
+
+    Args:
+        method (function): Method.
+        return_type (type): Return type of `method`.
+
+    Returns:
+        tuple[function, type]: Method and the type to convert its return value to.
+    """
+    if return_type is not Any and inspect.iscoroutinefunction(
+        _unwrap_invoked_methods(method)
+    ):
+        return _async_return_conversion(method, return_type, _convert), Any
+    return method, return_type
+
+
+_MightMatchEntry = tuple[
+    Callable[[tuple[object, ...]], bool], Callable[..., Any], TypeHint
+]
+"""A method of a might-match bucket, prepared for matching: a matcher bound to the
+arity of the bucket, and the method and return type as `_convert_async` gives them."""
+
+_MightMatchBucket = tuple[tuple[_MightMatchEntry, ...], bool]
+"""A might-match bucket: the entries of the methods that are left, and whether the
+first entry that matches settles the call. See `_might_match_bucket`."""
+
+
+def _might_match_bucket(methods: MethodList, n: int, /) -> _MightMatchBucket:
+    """Build the might-match bucket for the methods that are left for `n` arguments.
+
+    If the methods have a resolution order, the entries are in that order, and the
+    first that matches is what full resolution selects. Otherwise, they are in
+    registration order, and only a unique match settles the call.
+
+    Args:
+        methods (:class:`.method.MethodList`): Methods that are left.
+        n (int): Number of arguments.
+
+    Returns:
+        :obj:`_MightMatchBucket`: The bucket.
+    """
+    order = resolution_order(methods)
+    entries = tuple(
+        (_matcher(m.signature, n), *_convert_async(m.implementation, m.return_type))
+        for m in (methods if order is None else order)
+    )
+    return entries, order is not None
+
+
 class _DocDescriptor:
     """Serve `__doc__`: `_class_doc` on class access, `_compute_doc()` on instances.
 
@@ -150,6 +233,53 @@ def _reconstruct_function(
     return function
 
 
+@mypyc_attr(native_class=False)
+class _Handle:
+    """Interpreted holder of a :class:`Function`. See :class:`_LiveFunctions`."""
+
+    __slots__ = ("__weakref__", "function")
+
+    def __init__(self, function: "Function", /) -> None:
+        self.function = function
+
+
+class _LiveFunctions:
+    """Set of live :class:`Function`s that keeps none of them alive.
+
+    A `weakref.WeakSet` of functions would keep stale entries on the compiled wheels;
+    see :class:`plum._mypyc.NativeBase`. Instead, this weakly holds an interpreted
+    :class:`_Handle` per function. The handle and the function reference each other,
+    so the garbage collector frees both once nothing else references the function, and
+    the handle's entry then drops out.
+    """
+
+    _refs: "set[weakref.ref[_Handle]]"
+
+    def __init__(self) -> None:
+        # Not a `weakref.WeakSet`, which raises if a weak reference's callback removes
+        # an entry while another thread iterates it. Every operation below is a single
+        # call on the `set`, so it is atomic, and iteration goes over a copy.
+        self._refs = set()
+
+    def add(self, f: "Function", /) -> None:
+        f._handle = _Handle(f)
+        self._refs.add(weakref.ref(f._handle, self._refs.discard))
+
+    def discard(self, f: "Function", /) -> None:
+        self._refs.discard(weakref.ref(f._handle))
+
+    def __iter__(self) -> "Iterator[Function]":
+        handles = [h for h in (r() for r in self._refs.copy()) if h is not None]
+        return (h.function for h in handles)
+
+    def __contains__(self, f: object) -> bool:
+        handle = getattr(f, "_handle", None)
+        return handle is not None and weakref.ref(handle) in self._refs
+
+    def __len__(self) -> int:
+        return len(self._refs)
+
+
 class Function(NativeBase):
     #: The class-level docstring, served as `Function.__doc__` by `_DocDescriptor`.
     _class_doc: ClassVar[str] = """A function.
@@ -161,11 +291,13 @@ class Function(NativeBase):
             redefined. Defaults to `False`.
     """
 
-    _instances: ClassVar[list["Function"]] = []
+    _instances: ClassVar[_LiveFunctions] = _LiveFunctions()
+    """_LiveFunctions: Every live function, for :func:`plum.clear_all_cache`."""
 
     # Instance attributes are declared so `Function` can be a `mypyc` native class.
     _f: Callable[..., Any]
     _cache: dict[tuple[TypeHint, ...], tuple[Callable[..., Any], TypeHint]]
+    _might_match_cache: dict[tuple[object, ...], _MightMatchBucket] | None
     _doc: str
     _owner_name: str | None
     _owner: type | None
@@ -174,6 +306,7 @@ class Function(NativeBase):
     _resolved: list[tuple[Callable[..., Any], Signature | None, int | None]]
     _resolver: Resolver
     _lock: threading.RLock
+    _handle: _Handle
     __name__: str
     __qualname__: str
     __wrapped__: Callable[..., Any]
@@ -185,13 +318,15 @@ class Function(NativeBase):
         owner: str | None = None,
         warn_redefinition: bool = False,
     ) -> None:
-        Function._instances.append(self)
-
         self._f = f
         # Cache maps argument keys to `(method, return_type)`. Keys come either from
         # `__call__`, where each element is `self._resolver.cache_key(arg)`, or from
         # `invoke`, where each element is a `TypeHint`.
         self._cache = {}
+        # For an uncacheable resolver, the methods that are not ruled out for arguments
+        # with given cache keys. See `_resolve_miss`. `None` while the resolver is
+        # cacheable, since such a function never uses it.
+        self._might_match_cache = None
 
         # Guards the lazy resolution of pending registrations, which mutates each
         # registered function's `__annotations__` in place (via beartype's
@@ -218,6 +353,8 @@ class Function(NativeBase):
             warn_redefinition=self._warn_redefinition,
         )
         self._resolved = []
+
+        Function._instances.add(self)
 
     def __reduce__(self) -> tuple[Callable[..., Any], tuple[Any, ...]]:
         # `_pending` and `_resolved` are swapped in several steps under `self._lock`
@@ -363,8 +500,12 @@ class Function(NativeBase):
         with self._lock:
             # Replace the dictionary rather than emptying it in place: a call that is
             # still resolving a method must not store its result in the live cache. See
-            # `_resolve_and_cache` for why.
+            # `_resolve_miss` for why.
             self._cache = {}
+            # Make a new dictionary rather than one on first use in `_resolve_miss`: a
+            # call that computed its key before this point must not be able to make its
+            # dictionary the live one. See `_resolve_miss`.
+            self._might_match_cache = None if self._resolver.is_cacheable else {}
 
             if reregister:
                 # Add all resolved to pending.
@@ -529,43 +670,6 @@ class Function(NativeBase):
             raise ex from None
         return method, return_type
 
-    def _resolve_and_cache(
-        self,
-        target: tuple[object, ...] | Signature,
-        key: tuple[object, ...],
-        cache: dict[tuple[object, ...], tuple[Callable[..., Any], TypeHint]],
-    ) -> tuple[Callable[..., Any], TypeHint]:
-        """Resolve `target` and cache the result under `key`, if cacheable."""
-        __tracebackhide__ = True
-
-        # If `clear_cache` runs while the method is being resolved, the result may be
-        # outdated and must not end up in the cache. Holding `self._lock` during
-        # resolution would prevent this. However, resolution can run user code, e.g. a
-        # custom `__instancecheck__`, and the lock would then block `clear_cache` and
-        # every other call that misses the cache for as long as that code runs. Instead,
-        # `clear_cache` replaces `self._cache` with a new dictionary, and the caller
-        # takes `self._cache` before computing the key: afterwards, `cache` is either
-        # still the live cache, or the old dictionary, which nothing reads any more, so
-        # storing into it is harmless.
-        method, return_type = self.resolve_method(target)
-
-        # An `async def` method returns a coroutine, so convert its awaited result
-        # instead. The wrapper converts, so `return_type` becomes `Any`. Unwrap first,
-        # since an invoked method can wrap an `async def` too.
-        impl = _unwrap_invoked_methods(method)
-        if return_type is not Any and inspect.iscoroutinefunction(impl):
-            method = _async_return_conversion(method, return_type, _convert)
-            return_type = Any
-
-        resolver = self._resolver
-        if resolver.is_cacheable:
-            # Empty a full cache rather than stop caching, so that arguments that are
-            # first seen later are still cached.
-            if resolver.literals and len(cache) >= _LITERAL_CACHE_LIMIT:
-                cache.clear()
-            cache[key] = method, return_type
-        return method, return_type
-
     def __call__(self, *args: object, **kw: object) -> object:
         __tracebackhide__ = True
         # Resolve pending registrations before the lookup, since `register` leaves
@@ -580,7 +684,7 @@ class Function(NativeBase):
         try:
             method, return_type = cache[key]
         except KeyError:
-            method, return_type = self._resolve_and_cache(args, key, cache)
+            method, return_type = self._resolve_miss(args, key, cache)
         return _convert(method(*args, **kw), return_type)
 
     def _resolve_method_for_types(
@@ -598,7 +702,110 @@ class Function(NativeBase):
         except KeyError:
             __tracebackhide__ = True
             signature = Signature(*(resolve_type_hint(t) for t in types))
-            return self._resolve_and_cache(signature, types, cache)
+            return self._resolve_miss(signature, types, cache)
+
+    def _resolve_miss(
+        self,
+        target: tuple[object, ...] | Signature,
+        key: tuple[object, ...],
+        cache: dict[tuple[object, ...], tuple[Callable[..., Any], TypeHint]],
+        /,
+    ) -> tuple[Callable[..., Any], TypeHint]:
+        """Resolve `target` after `key` missed the method cache `cache`.
+
+        If the resolver is uncacheable, the methods that cannot match arguments with
+        this key are ruled out. If the methods that are left are all cacheable, the
+        method itself is cached, as for a cacheable resolver. Otherwise, a bucket of
+        the methods that are left is cached under `key` in the might-match cache. If
+        they are in resolution order, the first that matches is selected. Otherwise, a
+        unique match is selected. In any other case, `target` is resolved over all
+        methods, which also takes into account registrations made since the bucket was
+        built. A `Signature` from `invoke` has no values to rule methods out with, so it
+        is resolved over all methods.
+
+        Args:
+            target (tuple or :class:`.signature.Signature`): Arguments, or a signature
+                from `invoke`.
+            key (tuple): Key that missed the method cache.
+            cache (dict): Method cache that `key` missed.
+
+        Returns:
+            tuple[function, type]: Method and return type.
+        """
+        __tracebackhide__ = True
+        resolver = self._resolver
+        cacheable = resolver.is_cacheable
+        bucket: _MightMatchBucket | None = None
+        might_match_cache = self._might_match_cache
+        if (
+            not cacheable
+            and isinstance(target, tuple)
+            and might_match_cache is not None
+            # `key` was computed before `cache` was taken. If `cache` is still the live
+            # method cache, then `clear_cache` has not run since, so `key`,
+            # `resolver` and `might_match_cache` belong together.
+            and cache is self._cache
+            # The cache key uses `type(v)`, but matching uses `v.__class__`, which a
+            # value can fake. Values that do are resolved over all methods.
+            and _classes_are_types(target)
+        ):
+            try:
+                bucket = might_match_cache[key]
+            except KeyError:
+                # Rule out the methods whose cacheable generalisation does not match.
+                # Those match at least the values that the methods match, and whether
+                # they match depends only on `key`, so the same methods are ruled out
+                # for every argument with this key.
+                methods = MethodList(
+                    m
+                    for m in resolver.methods
+                    if m.signature.cacheable_generalisation.match(target)
+                )
+                # If the methods that are left are all cacheable, then `key` decides
+                # which of them match, so the method itself can be cached.
+                cacheable = all(m.signature.is_cacheable for m in methods)
+                if not cacheable:
+                    bucket = _might_match_bucket(methods, len(target))
+                    if len(might_match_cache) >= _MIGHT_MATCH_CACHE_LIMIT:
+                        might_match_cache.clear()
+                    might_match_cache[key] = bucket
+            if bucket is not None:
+                # The entries hold methods that are already converted for `async def`,
+                # so they can be returned as they are.
+                entries, first_wins = bucket
+                if first_wins:
+                    # The first method that matches is the one that full resolution
+                    # selects. See `resolution_order`.
+                    for match, impl, return_type in entries:
+                        if match(target):
+                            return impl, return_type
+                else:
+                    # A method that matches alone is the only candidate that
+                    # `Resolver.resolve` can collect, so full resolution selects it.
+                    hits = [entry for entry in entries if entry[0](target)]
+                    if len(hits) == 1:
+                        return hits[0][1], hits[0][2]
+
+        # If `clear_cache` runs while the method is being resolved, the result may be
+        # outdated and must not end up in the cache. Holding `self._lock` during
+        # resolution would prevent this. However, resolution can run user code, e.g. a
+        # custom `__instancecheck__`, and the lock would then block `clear_cache` and
+        # every other call that misses the cache for as long as that code runs. Instead,
+        # `clear_cache` replaces `self._cache` with a new dictionary, and the caller
+        # takes `self._cache` before computing the key: afterwards, `cache` is either
+        # still the live cache, or the old dictionary, which nothing reads any more, so
+        # storing into it is harmless.
+        # Resolve over all methods, not over those of a bucket, which may predate a
+        # registration.
+        method, return_type = _convert_async(*self.resolve_method(target))
+
+        if cacheable:
+            # Empty a full cache rather than stop caching, so that arguments that are
+            # first seen later are still cached.
+            if resolver.literals and len(cache) >= _LITERAL_CACHE_LIMIT:
+                cache.clear()
+            cache[key] = method, return_type
+        return method, return_type
 
     def invoke(self, *types: TypeHint) -> Callable[..., Any]:
         """Invoke a particular method.
