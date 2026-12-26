@@ -361,7 +361,9 @@ def test_resolver_is_cacheable():
     assert r.cache_key(1) == r.cache_key(2)
 
     r.register(Method(f, plum.Signature(list[int])))
-    assert not r.is_cacheable and r.cache_key is type
+    # The key is still needed to rule out methods, so it still keys classes.
+    assert not r.is_cacheable
+    assert r.cache_key(int) != r.cache_key(str)
 
 
 def test_resolver_literals():

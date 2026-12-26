@@ -210,6 +210,53 @@ def _is_hint(x: object) -> bool:
         return False
 
 
+def _is_generic_hint(x: object, /) -> bool:
+    """Check if an object is a parametrised user generic, like `Box[int]`.
+
+    Such a hint is matched by `__orig_class__`; see
+    :func:`._bear.is_bearable_with_orig`. Parametrised builtins, ABCs and protocols,
+    like `list[int]`, `Sequence[int]` and `SupportsAbs[int]`, are matched by structure
+    instead, so they are excluded, as are special forms like `Union` and `Literal`.
+
+    This does not look at `__module__`, as :func:`_is_hint` does: a class declared by
+    `exec`, as in a doctest, reports its module as `builtins`.
+
+    Args:
+        x (object): Object.
+
+    Returns:
+        bool: `True` if `x` is a parametrised user generic and `False` otherwise.
+    """
+    origin = get_origin(x)
+    return (
+        isinstance(origin, type)
+        and issubclass(origin, typing.Generic)
+        and not getattr(origin, "_is_protocol", False)
+        and get_args(x) != ()
+    )
+
+
+def _has_generic_hint(x: object, /) -> bool:
+    """Check whether :func:`._bear.is_bearable_with_orig` treats the hint `x`
+    differently from :func:`._bear.is_bearable`.
+
+    That is, whether `x` is a parametrised user generic, or a union or `Annotated` of
+    one.
+
+    Args:
+        x (object): Type hint.
+
+    Returns:
+        bool: `True` if `x` contains a parametrised user generic.
+    """
+    if _is_generic_hint(x):
+        return True
+    origin = get_origin(x)
+    if origin in UNION_TYPES or origin is typing.Annotated:
+        return any(_has_generic_hint(a) for a in get_args(x))
+    return False
+
+
 def _hashable(x: object | type) -> TypeGuard[Hashable]:
     """Check if an object is hashable.
 
@@ -286,6 +333,14 @@ def resolve_type_hint(x: object, /) -> object:
             return x
 
         return resolve_type_hint(x.resolve())
+
+    # Below the `type` case, so a plain type does not pay for `get_origin`.
+    elif _is_generic_hint(x):
+        # Rebuild `Box[int]` so that a `ResolvableType` in its arguments is resolved.
+        origin = get_origin(x)
+        assert origin is not None
+        resolved_args = tuple(resolve_type_hint(arg) for arg in get_args(x))
+        return origin[resolved_args]
 
     else:
         warnings.warn(
@@ -525,6 +580,10 @@ def _is_faithful(x: object, /) -> bool:
                 type.__instancecheck__,
                 abc.ABCMeta.__instancecheck__,
             }
+    elif _is_generic_hint(x):
+        # A parametrised user generic, like `Box[int]`, is not faithful, but it is
+        # cacheable. See `_is_cacheable`.
+        return False
     else:
         warnings.warn(
             f"Could not determine whether `{x}` is faithful or not. "
@@ -540,8 +599,9 @@ def is_cacheable(x: object, /) -> bool:
     """Check whether a type hint is cacheable.
 
     A type or type hint `t` is defined _cacheable_ if, for all `x`, whether `x` matches
-    `t` depends only on `cache_key(x, literals)`, where `literals` holds all `Literal`
-    values in `t`. Every faithful type is cacheable.
+    `t` depends only on `cache_key(x, literals, generic)`, where `literals` holds all
+    `Literal` values in `t` and `generic` is whether `t` contains a parametrised user
+    generic. Every faithful type is cacheable.
 
     Args:
         x (type or type hint): Type hint.
@@ -570,7 +630,36 @@ def _is_cacheable(x: object, /) -> bool:
             return all(_is_cacheable(arg) for arg in get_args(x))
     if isinstance(x, (tuple, list)):
         return all(_is_cacheable(arg) for arg in x)
+    if _is_generic_hint(x):
+        # Matched by `__orig_class__`, which `cache_key` captures, or else by `type(x)`.
+        # See `is_bearable_with_orig`.
+        return True
     return _is_faithful(x)
+
+
+def _cacheable_generalisation(x: object, /) -> object:
+    """Get a cacheable type hint that matches at least the objects that `x` matches.
+
+    For example, `list[int]` becomes `list`. If `x` is cacheable, this is `x` itself.
+
+    Args:
+        x (type or type hint): Resolved type hint.
+
+    Returns:
+        type or type hint: Cacheable type hint.
+    """
+    if _is_cacheable(x):
+        return x
+    origin = get_origin(x)
+    if origin in UNION_TYPES:
+        return reduce(or_, map(_cacheable_generalisation, get_args(x)))
+    if origin is Annotated:
+        # The metadata can only rule out further objects.
+        return _cacheable_generalisation(get_args(x)[0])
+    if isinstance(origin, type):
+        # Whatever matches `list[int]` is a `list`.
+        return _cacheable_generalisation(origin)
+    return object
 
 
 class _Identity:
@@ -620,34 +709,39 @@ subclassed."""
 
 
 def cache_key(
-    x: object, /, literals: frozenset[object] = frozenset()
+    x: object, /, literals: frozenset[object] = frozenset(), generic: bool = False
 ) -> tuple[object, ...]:
     """Get a cache key for `x`.
 
-    If `is_cacheable(t)` and `literals` contains all `Literal` values in `t`, then
-    whether `x` matches `t` depends only on `cache_key(x, literals)`.
+    If `is_cacheable(t)`, `literals` contains all `Literal` values in `t`, and
+    `generic` is true if `t` contains a parametrised user generic, then whether `x`
+    matches `t` depends only on `cache_key(x, literals, generic)`.
 
     Args:
         x (object): Object.
         literals (frozenset, optional): All `Literal` values to account for. Defaults to
             `frozenset()`.
+        generic (bool, optional): Whether to account for parametrised user generics.
+            Defaults to `False`.
 
     Returns:
         tuple: Cache key.
     """
-    return _literal_key(literals)(x)
+    return _bound_key(literals, generic)(x)
 
 
-def _literal_key(
-    literals: frozenset[object], /
+def _bound_key(
+    literals: frozenset[object], generic: bool, /
 ) -> Callable[[object], tuple[object, ...]]:
-    """Get `cache_key` with `literals` bound.
+    """Get `cache_key` with `literals` and `generic` bound.
 
     Args:
         literals (frozenset): All `Literal` values to account for.
+        generic (bool): Whether to account for parametrised user generics.
 
     Returns:
-        Callable[[object], tuple]: Function that computes `cache_key(x, literals)`.
+        Callable[[object], tuple]: Function that computes
+            `cache_key(x, literals, generic)`.
     """
 
     def key(x: object, /) -> tuple[object, ...]:
@@ -676,6 +770,15 @@ def _literal_key(
         # identity.
         if literals and isinstance(x, _LITERAL_BASES):
             return tx, _Identity(x)
+
+        # A parametrised user generic is matched by `__orig_class__`, or by `type(x)`
+        # if `x` has none. See `is_bearable_with_orig`. A parametrisation with
+        # unhashable arguments, like `Box[Annotated[int, {"a": 1}]]`, is keyed by
+        # identity.
+        if generic:
+            orig = getattr(x, "__orig_class__", None)
+            if orig is not None:
+                return tx, (orig if _hashable(orig) else _Identity(orig))
 
         # Faithful types: any other `x` can only match a faithful type `t`, which it
         # does if `issubclass(tx, t)`, so `tx` suffices.
