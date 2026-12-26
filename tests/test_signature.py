@@ -1,15 +1,19 @@
 import inspect
 import operator
+import typing
 import weakref
+from collections.abc import Callable, Iterable
 from numbers import Number as Num, Real as Re
-from typing import Any, Literal, Union
+from typing import Annotated, Any, Literal, Optional, Union
 
 import pytest
 
 from beartype.door import TypeHint
+from beartype.vale import Is
 
 import plum
 from plum import Signature as Sig
+from plum._type import _bound_key
 from plum._util import Missing
 
 
@@ -338,6 +342,12 @@ def test_comparison():
     assert Sig(float, int, varargs=int) <= Sig(float, Re, varargs=Re)
     assert Sig(float, int, int, varargs=int) <= Sig(float, Re, varargs=Re)
 
+    # Comparability:
+    assert Sig(int).is_comparable(Sig(Num))
+    assert Sig(Num).is_comparable(Sig(int))
+    assert not Sig(int).is_comparable(Sig(str))
+    assert not Sig(int).is_comparable(1)
+
 
 def test_match():
     assert Sig(int).match((1,))
@@ -481,9 +491,157 @@ def test_signature_is_cacheable(sig, faithful, cacheable):
     assert sig.is_cacheable is cacheable
 
 
+def test_append_default_args_derives_fields():
+    """Test that `append_default_args` derives the fields again after truncating."""
+    from plum._bear import is_bearable
+
+    T = typing.TypeVar("T")
+
+    class G(typing.Generic[T]):
+        pass
+
+    def f(x: int, y: type[int] = int, z: G[int] = None):
+        pass
+
+    full, _, truncated = plum.append_default_args(Sig(int, type[int], G[int]), f)
+    assert not full.is_faithful and full.is_cacheable
+    assert full.has_generic and full._check is not is_bearable
+    assert truncated.is_faithful
+    assert not truncated.has_generic and truncated._check is is_bearable
+
+
 def test_signature_literals():
     """Test that `literals` collects the values of all `Literal`s, also in varargs."""
     assert Sig(int).literals == frozenset()
     assert Sig(Literal[1], int).literals == {1}
     assert Sig(int, varargs=Literal["a", "b"]).literals == {"a", "b"}
     assert Sig(Literal[1], list[int]).literals == {1}
+
+
+# A grid of hints and values wide enough to exercise every branch of
+# `_cacheable_generalisation`: faithful and unfaithful, subscripted and bare, unions,
+# `Literal`, `Annotated`, and hints without an origin.
+
+_GENERALISATION_HINTS = [
+    Any,
+    int,
+    str,
+    object,
+    list,
+    list[int],
+    list[str],
+    tuple[int, ...],
+    dict[str, int],
+    Callable[[int], int],
+    Iterable[int],
+    type[int],
+    Literal[1],
+    Literal["a"],
+    int | list[int],
+    Optional[list[str]],  # noqa: UP007, UP045
+    Literal[1] | list[int],
+    Annotated[int, Is[lambda x: x > 0]],
+    Annotated[list[int], Is[lambda x: len(x) > 0]],
+]
+
+_GENERALISATION_VALUES = [
+    1,
+    2,
+    -1,
+    1.0,
+    2.5,
+    "a",
+    "b",
+    True,
+    False,
+    None,
+    [1],
+    ["a"],
+    [],
+    [1, 2],
+    (1, 2),
+    (),
+    {"a": 1},
+    {1: "a"},
+    {},
+    int,
+    str,
+    lambda x: x,
+    object(),
+]
+
+
+@pytest.mark.parametrize("hint", _GENERALISATION_HINTS)
+def test_cacheable_generalisation_is_cacheable_and_wider(hint):
+    """Test that the cacheable generalisation is cacheable and matches at least the
+    values that the signature matches."""
+    s = Sig(hint)
+    g = s.cacheable_generalisation
+    assert g.is_cacheable
+    if s.is_cacheable:
+        assert g is s
+    for v in _GENERALISATION_VALUES:
+        assert not s.match((v,)) or g.match((v,))
+
+
+@pytest.mark.parametrize("hint", _GENERALISATION_HINTS)
+def test_cacheable_generalisation_depends_only_on_the_key(hint):
+    """Test that the cacheable generalisation matches all values with the same cache
+    key, or none of them."""
+    g = Sig(hint).cacheable_generalisation
+    key = type if g.is_faithful else _bound_key(g.literals, g.has_generic)
+    matches = {}
+    for v in _GENERALISATION_VALUES:
+        matches.setdefault(key(v), set()).add(g.match((v,)))
+    assert all(len(m) == 1 for m in matches.values())
+
+
+def test_cacheable_generalisation_arity_and_varargs():
+    """Test that the cacheable generalisation keeps the arity, the varargs and the
+    precedence."""
+    g = Sig(int, varargs=list[int], precedence=2).cacheable_generalisation
+    assert g == Sig(int, varargs=list, precedence=2)
+    g = Sig(int, list[int]).cacheable_generalisation
+    assert g == Sig(int, list)
+    assert not g.match((1,))
+    assert g.match((1, ["a"]))
+
+
+def test_cacheable_generalisation_default_arguments():
+    """Test that the signatures for default arguments get their own generalisation."""
+
+    def f(x: list[int], y: list[int] = [1]):  # noqa: B006
+        pass
+
+    signatures = plum.append_default_args(Sig.from_callable(f), f)
+    assert [s.cacheable_generalisation for s in signatures] == [
+        Sig(list, list),
+        Sig(list),
+    ]
+
+
+@pytest.mark.incompatible_with_mypyc
+def test_eq_compares_scalars_first(monkeypatch):
+    """Test that `__eq__` compares no types if arity, varargs or precedence differ."""
+
+    def fail(x, y):
+        raise AssertionError("Compared types.")
+
+    monkeypatch.setattr(plum._signature, "_type_hint_eq", fail)
+    assert Sig(int) != Sig(int, int)
+    assert Sig(int) != Sig(int, varargs=int)
+    assert Sig(int) != Sig(int, precedence=1)
+    # Otherwise the types are compared, so the above cannot pass vacuously.
+    with pytest.raises(AssertionError, match="Compared types."):
+        assert Sig(int) == Sig(int)
+
+
+@pytest.mark.incompatible_with_mypyc
+def test_is_comparable_does_not_call_eq(monkeypatch):
+    """Test that `is_comparable` does not call `__eq__`, which compares all types."""
+
+    def fail(self, other):
+        raise AssertionError("Called `__eq__`.")
+
+    monkeypatch.setattr(Sig, "__eq__", fail)
+    assert Sig(int).is_comparable(Sig(int))
